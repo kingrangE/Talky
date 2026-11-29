@@ -77,7 +77,8 @@ export async function startCapture(onLimit, seconds = 90) {
     if (size > 5000000) reject(new RecordingError('녹음 파일이 너무 큽니다. 짧게 나누어 말씀해 주세요.'));
     else resolve(new Blob(chunks, { type: recorder.mimeType }));
   };
-  recorder.start(250);
+  try { recorder.start(250); }
+  catch (error) { release(); throw error; }
   timer = setTimeout(() => { if (recorder.state === 'recording') { recorder.stop(); onLimit(); } }, seconds * 1000);
   return {
     stop: () => { if (recorder.state === 'recording') recorder.stop(); return recording; },
@@ -85,12 +86,13 @@ export async function startCapture(onLimit, seconds = 90) {
   };
 }
 
-export async function playAudio(url, onEnded = () => {}) {
+export async function playAudio(url, onEnded = () => {}, { signal } = {}) {
   const ctx = await unlockAudio();
   if (ctx.state !== 'running') throw new PlaybackError('음성을 재생하려면 재생 버튼을 눌러 주세요.');
-  const response = await fetch(url, { credentials: 'same-origin' });
+  const response = await fetch(url, { credentials: 'same-origin', ...(signal && { signal }) });
   if (!response.ok) throw new PlaybackError('음성을 불러올 수 없거나 보관 기간이 지났습니다. 자막으로 답변을 확인해 주세요.');
   const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+  signal?.throwIfAborted();
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   source.connect(ctx.destination);

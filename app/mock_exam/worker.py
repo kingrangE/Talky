@@ -13,7 +13,8 @@ import time
 from sqlalchemy import or_, select
 
 from app.db.job_notifications import JobListener
-from app.db.models import ConversationTurn, MockExamReport, MockExamResponse
+from app import learning
+from app.db.models import ConversationTurn, LearningClerkAudio, LearningTurn, MockExamReport, MockExamResponse
 from app.db.postgres import session_scope
 from app.mock_exam.repository import claim_job, fail_job, recover_jobs
 from app.mock_exam.service import _finalize_report, _process_response
@@ -31,6 +32,8 @@ def _idle_timeout() -> float:
             select(ConversationTurn.id).where(ConversationTurn.status.in_(("queued", "processing"))).exists(),
             select(MockExamResponse.id).where(MockExamResponse.status.in_(("queued", "processing"))).exists(),
             select(MockExamReport.id).where(MockExamReport.status.in_(("queued", "scoring"))).exists(),
+            select(LearningTurn.id).where(LearningTurn.status.in_(learning.WORK)).exists(),
+            select(LearningClerkAudio.id).where(LearningClerkAudio.status.in_(learning.WORK)).exists(),
         )))
     return 0.5 if pending else min(2.0, get_settings().CONVERSATION_QUEUE_WAIT_SECONDS / 2)
 
@@ -44,7 +47,8 @@ def _run_worker(channel) -> None:
 
 
 def _run_jobs(channel, listener: JobListener) -> None:
-    prefer_chat = False
+    queues = (claim_job, claim_turn, learning.claim)
+    first = 0
     while True:
         # Commit LISTEN before checking the tables, including after reconnecting.
         listener.subscribe()
@@ -52,10 +56,15 @@ def _run_jobs(channel, listener: JobListener) -> None:
         channel.send("heartbeat")
         job = None
         try:
-            job = (claim_turn() or claim_job()) if prefer_chat else (claim_job() or claim_turn())
+            for offset in range(len(queues)):
+                index = (first + offset) % len(queues)
+                job = queues[index]()
+                if job:
+                    first = (index + 1) % len(queues)
+                    break
             if job:
-                prefer_chat = not prefer_chat
-                channel.send("started")
+                timeout = job.get("timeout", get_settings().MOCK_EXAM_JOB_TIMEOUT_SECONDS)
+                channel.send(("started", timeout) if "timeout" in job else "started")
                 started = time.monotonic()
                 wait_ms = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(job["created_at"])).total_seconds()*1000)
                 if job["kind"] == "conversation" and job.get("input_audio_path"):
@@ -63,12 +72,14 @@ def _run_jobs(channel, listener: JobListener) -> None:
                         "attempt": job["attempt"], "queue_wait_ms": round(wait_ms, 2)}))
                 outcome = "ok"
                 try:
-                    with job_budget(get_settings().MOCK_EXAM_JOB_TIMEOUT_SECONDS):
+                    with job_budget(timeout):
                         _process_job(job)
                 except Exception as exc:
                     outcome = "error"
                     log.warning("job failed: %s", type(exc).__name__)
-                    (fail_turn if job["kind"] == "conversation" else fail_job)(job, exc)
+                    failure = {"conversation": fail_turn, "learning": learning.fail_job,
+                               "learning_clerk": learning.fail_job}.get(job["kind"], fail_job)
+                    failure(job, exc)
                 finally:
                     log.info(json.dumps({"event": "job", "kind": job["kind"], "outcome": outcome,
                         "attempt": job["attempt"], "queue_wait_ms": round(wait_ms, 2),
@@ -86,6 +97,10 @@ def _run_jobs(channel, listener: JobListener) -> None:
 def _process_job(job):
     if job['kind'] == 'conversation':
         process_turn(job)
+    elif job['kind'] == 'learning':
+        learning.process_turn(job)
+    elif job['kind'] == 'learning_clerk':
+        learning.process_clerk(job)
     elif job["kind"] == "response":
         _process_response(
             job["id"], job["session_id"], job["question_number"],
@@ -118,6 +133,8 @@ def _monitor(process, channel, timeout: float, stop: threading.Event) -> bool:
                 Path('/tmp/talky-worker-heartbeat').touch()
                 if event == 'started':
                     deadline = time.monotonic() + timeout
+                elif isinstance(event, tuple) and event[0] == 'started':
+                    deadline = time.monotonic() + event[1]
                 elif event == 'idle':
                     deadline = None
             if deadline is not None and time.monotonic() >= deadline:
@@ -142,7 +159,7 @@ def main() -> None:
         sender.close()
         try:
             if _monitor(process, receiver, get_settings().MOCK_EXAM_JOB_TIMEOUT_SECONDS, stop):
-                log.warning("exam job exceeded deadline; restarting worker")
+                log.warning("job exceeded deadline; restarting worker")
         finally:
             receiver.close()
             process.close()

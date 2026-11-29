@@ -554,3 +554,84 @@ test('automatic title reaches the sidebar and a manual rename updates it without
   assert.equal(document.querySelector('.conversation-title h1').textContent, '내 파스타 연습');
   assert.equal(document.querySelector('.history-list button span').textContent, '내 파스타 연습');
 });
+
+test('cafe view restores an attempt, survives denied and unsupported recording, and keeps the caption after playback failure', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  globalThis.AudioContext = class { state = 'running'; };
+  globalThis.fetch = async url => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url === '/api/conversations?offset=0') return response([]);
+    if (url.endsWith('/clerk-audio')) return response({ detail: 'temporarily unavailable' }, 503);
+    return response({ id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 });
+  };
+  const button = label => [...document.querySelectorAll('.learning button')].find(b => b.textContent === label);
+  Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+  window.MediaRecorder = undefined;
+  await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  assert.equal(document.activeElement.textContent, '카페에서 주문하기');
+  await React.act(async () => { button('말하기').click(); await tick(); });
+  assert.match(document.querySelector('.learning [role=alert]').textContent, /녹음할 수 없습니다/);
+  assert.equal(button('말하기').disabled, false);
+
+  window.MediaRecorder = class {};
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => { throw new DOMException('fixture', 'NotAllowedError'); },
+  } });
+  await React.act(async () => { button('말하기').click(); await tick(); });
+  assert.match(document.querySelector('.learning [role=alert]').textContent, /마이크 권한/);
+  assert.equal(button('말하기').disabled, false);
+
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: () => new Promise(() => {}),
+  } });
+  await React.act(async () => { button('말하기').click(); await tick(); });
+  await React.act(async () => { button('마이크 요청 취소').click(); await tick(); });
+  assert.equal(button('말하기').disabled, false);
+
+  await React.act(async () => { button('점원 대사 듣기').click(); await tick(); });
+  assert.match(document.querySelector('.learning [role=alert]').textContent, /영어 대사/);
+  assert.equal(document.querySelector('.learn-bubble').textContent, 'Hi! What can I get you?');
+  assert.equal(button('점원 대사 듣기').disabled, false);
+  history.replaceState({}, '', '/');
+});
+
+test('cafe navigation releases a recording and ignores an earlier screen request', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  let stops = 0;
+  let detailSignal;
+  let releaseHint;
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() { stops++; } }] }),
+  } });
+  window.MediaRecorder = globalThis.MediaRecorder = class {
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.onstop(); }
+  };
+  globalThis.fetch = async (url, { signal } = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url === '/api/conversations?offset=0') return response([]);
+    if (url.includes('/hints/')) return new Promise(resolve => { releaseHint = resolve; });
+    if (url === '/api/learning') return response({ active_id: 'fixture' });
+    detailSignal = signal;
+    return response({ id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 });
+  };
+  const click = async label => React.act(async () => {
+    [...document.querySelectorAll('.learning button')].find(b => b.textContent === label).click();
+    await tick();
+  });
+  await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  await click('말하기');
+  assert.match(document.querySelector('.learning [role="status"]').textContent, /녹음 중/);
+  await click('뜻 힌트 열기');
+  await click('‹ 회화 학습');
+  assert.ok(stops >= 1 && detailSignal.aborted);
+  assert.equal(document.activeElement.textContent, '회화 학습');
+  await React.act(async () => {
+    releaseHint(response({ hints: [{ label: '뜻', text: '이전 화면 요청', lang: 'ko' }] }));
+    await tick();
+  });
+  assert.doesNotMatch(document.querySelector('.learning').textContent, /이전 화면 요청/);
+  assert.equal(new URLSearchParams(location.search).has('lesson'), false);
+  history.replaceState({}, '', '/');
+});

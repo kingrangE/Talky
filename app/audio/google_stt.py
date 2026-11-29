@@ -68,7 +68,7 @@ def _recognize(samples, project):
     return response.json().get('results', [])
 
 
-def transcribe(audio_bytes):
+def transcribe(audio_bytes, *, with_confidence=False):
     from faster_whisper.audio import decode_audio
 
     project = get_settings().GOOGLE_CLOUD_PROJECT
@@ -78,6 +78,7 @@ def transcribe(audio_bytes):
     samples = decode_audio(io.BytesIO(audio_bytes), sampling_rate=RATE)
     parts = []
     languages = Counter()
+    uncertain = False
     for chunk in _chunks(samples):
         for result in _recognize(chunk, project):
             alternatives = result.get('alternatives') or []
@@ -87,8 +88,15 @@ def transcribe(audio_bytes):
                 language = result.get('languageCode', '').split('-')[0]
                 if language in {'ko', 'en'}:
                     languages[language] += len(text.split())
+                if with_confidence:
+                    confidence = alternatives[0].get('confidence')
+                    # Chirp can omit confidence; ask for confirmation when it is unavailable.
+                    uncertain |= (language not in {'ko', 'en'} or
+                                  not isinstance(confidence, (float, int)) or not 0.8 <= confidence <= 1)
     if languages:
         language = languages.most_common(1)[0][0]
     else:
         language = 'ko' if any('가' <= ch <= '힣' for part in parts for ch in part) else 'en'
+    if with_confidence:
+        return ' '.join(parts), language, uncertain or len(languages) != 1
     return ' '.join(parts), language

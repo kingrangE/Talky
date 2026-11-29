@@ -95,7 +95,7 @@ def _model():
 
 
 @audio_capacity
-def transcribe(audio_bytes: bytes) -> Tuple[str, str]:
+def transcribe(audio_bytes: bytes, *, with_confidence=False) -> Tuple[str, str] | tuple[str, str, bool]:
     """음성 바이트 → (텍스트, 언어). 언어는 ko/en 으로 정규화."""
     validate_audio(audio_bytes)
     model = _model()
@@ -119,9 +119,17 @@ def transcribe(audio_bytes: bytes) -> Tuple[str, str]:
     if language != info.language:
         segments, _ = model.transcribe(io.BytesIO(audio_bytes), beam_size=1, vad_filter=True,
                                       language=language, task='transcribe')
+    segments = list(segments)
     text = "".join(seg.text for seg in segments).strip()
     lang_raw = (language or "en").lower()
     lang = "ko" if lang_raw.startswith("ko") else "en"
+    if with_confidence:
+        # shortcut: conservative synthetic-test thresholds, recalibrate with approved labeled recordings.
+        uncertain = (lang_raw not in {'ko', 'en'} or language != info.language
+                     or not info.language_probability >= 0.8
+                     or any(not (seg.avg_logprob >= -0.85 and seg.no_speech_prob < 0.6
+                                 and seg.compression_ratio <= 2.4) for seg in segments))
+        return text, lang, uncertain
     return text, lang
 
 

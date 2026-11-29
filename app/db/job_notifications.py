@@ -1,4 +1,4 @@
-"""Commit-time wakeups for the conversation and exam queues."""
+"""Commit-time wakeups for durable worker queues."""
 
 import logging
 import time

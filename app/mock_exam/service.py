@@ -22,10 +22,12 @@ log = logging.getLogger(__name__)
 def run_expiry_cleanup(*, sweep=True) -> int:
     from datetime import datetime, timezone
     from sqlalchemy import select, or_
-    from app.db.models import ConversationTurn, PendingAudioDeletion
+    from app import learning
+    from app.db.models import ConversationTurn, LearningTurn, PendingAudioDeletion
     from app.db.postgres import session_scope
     store = audio_store()
     with session_scope() as session:
+        learning.expire(session, LearningTurn, learning.now())
         for turn in session.scalars(select(ConversationTurn).where(
                 ConversationTurn.audio_expires_at <= datetime.now(timezone.utc),
                 or_(ConversationTurn.input_audio_path.is_not(None), ConversationTurn.output_audio_path.is_not(None)))

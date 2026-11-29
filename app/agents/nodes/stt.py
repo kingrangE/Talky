@@ -25,15 +25,23 @@ def _has_hangul(text: str) -> bool:
     return False
 
 
+def transcribe_conversation(audio, *, with_confidence=False):
+    if get_settings().CONVERSATION_STT_PROVIDER == 'google_chirp3':
+        from app.audio.google_stt import transcribe as recognize
+        if with_confidence:
+            from app.runtime import resource_slot
+            with resource_slot('audio'):
+                return recognize(audio, with_confidence=True)
+    else:
+        recognize = transcribe
+    return recognize(audio, with_confidence=True) if with_confidence else recognize(audio)
+
+
 def stt_node(state: GraphState) -> dict:
     audio = state.get("audio_bytes")
     if audio:
         started = monotonic()
-        if get_settings().CONVERSATION_STT_PROVIDER == "google_chirp3":
-            from app.audio.google_stt import transcribe as google_transcribe
-            text, lang = google_transcribe(audio)
-        else:
-            text, lang = transcribe(audio)
+        text, lang = transcribe_conversation(audio)
         recognized = monotonic()
         text = text.strip()
         if not text:
