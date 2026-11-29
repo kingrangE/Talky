@@ -104,6 +104,8 @@ def feedback(attempt, turn):
         return None
     notes = notes.model_dump()
     transcript = key_for(turn.transcript or '')
+    if transcript == key_for(expression):
+        return None
     if any(protected_example(value) or (transcript and transcript in key_for(value)) for value in notes.values()):
         return None
     return {'kind': 'feedback', 'id': str(turn.request_id), 'expression': expression, 'notes': notes}

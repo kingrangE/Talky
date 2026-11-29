@@ -149,12 +149,39 @@ def test_feedback_snapshots_exact_expression_and_never_copies_transcript(cafe, m
     assert owner.get(path).json()['card_sources'][0]['saved_id'] == saved['id']
 
 
+@pytest.mark.parametrize(('transcript', 'suggestion', 'reveal'), [
+    (TRANSCRIPT, TRANSCRIPT, False),
+    (TRANSCRIPT, TRANSCRIPT, True),
+    ('Café order: an iced latte, please.', 'CAFE\u0301   ORDER: AN ICED LATTE, PLEASE.', False),
+])
+def test_full_transcript_copy_is_feedback_but_cannot_be_saved(cafe, monkeypatch, transcript, suggestion, reveal):
+    owner, _, _, _ = cafe
+    path = start(owner)
+    if reveal:
+        open_example(owner, path)
+    spoken(monkeypatch, 'order_drink', transcript)
+    rid = finish_with_notes(owner, monkeypatch, path, suggestion, NOTES)
+    state = owner.get(path).json()
+    assert state['completed'] and state['turn']['transcript'] == transcript
+    assert state['turn']['result']['suggested_expression'] == suggestion
+    assert state['turn']['result']['guidance'] == VERDICT['guidance']
+    assert [item['kind'] for item in state['card_sources']] == (['example'] if reveal else [])
+    assert save_card(owner, source(path, 'feedback', rid)).status_code == 404
+    assert owner.get(CARDS).json() == []
+
+    if reveal:
+        saved = save_card(owner, source(path, 'example', 'iced-latte'))
+        assert saved.status_code == 200 and saved.json()['expression'] == TRANSCRIPT
+        assert saved.json()['source']['kind'] == 'example'
+
+
 def test_normalized_duplicate_keeps_first_source_and_exact_expression(cafe, monkeypatch):
     owner, _, _, _ = cafe
     path = start(owner)
     open_example(owner, path)
     request = source(path, 'example', 'iced-latte')
     first = save_card(owner, request).json()
+    spoken(monkeypatch, 'order_drink', 'I would like an iced latte, please.')
     rid = finish_with_notes(owner, monkeypatch, path, '  CAN I get an iced latte?  ', NOTES)
     assert save_card(owner, source(path, 'feedback', rid)).json() == first
     assert owner.get(CARDS).json() == [first]
