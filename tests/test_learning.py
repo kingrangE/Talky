@@ -288,7 +288,7 @@ def test_polling_without_notification_and_no_observability_payload(cafe, monkeyp
     path = start(owner)
     worker._process_job(learning.claim())
     monkeypatch.setattr(learning, 'notify_jobs', lambda _session: None)
-    marker = 'PRIVATE-FIXTURE-CONTENT'
+    marker = 'PRIVATE FIXTURE CONTENT MARKER'
     monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (marker, 'en', False))
     monkeypatch.setattr(learning_evaluation, 'evaluate', lambda *_: (_ for _ in ()).throw(RuntimeError(marker)))
     class Done(BaseException):
