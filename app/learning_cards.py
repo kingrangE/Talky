@@ -1,5 +1,7 @@
 """Account-owned snapshots of reviewed hints and eligible learning feedback."""
 
+from hashlib import sha256
+import json
 import re
 import unicodedata
 from uuid import UUID
@@ -9,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db.models import LearningAttempt, LearningCard, LearningTurn
+from app.db.models import LearningAttempt, LearningCard, LearningCardSave, LearningTurn
 from app.db.postgres import session_scope
 from app.learning_lesson import CHECK, LESSONS
 
@@ -158,15 +160,26 @@ def lock_cards(session, uid):
                     {'key': CARD_LOCK, 'account': str(uid)})
 
 
-def save(uid, aid, kind, source_id):
+def save(uid, aid, kind, source_id, request_id):
+    digest = sha256(json.dumps([str(aid), kind, source_id]).encode()).hexdigest()
     with session_scope() as session:
         lock_cards(session, uid)
+        previous = session.get(LearningCardSave, (uid, request_id))
+        if previous is not None:
+            if previous.source_digest != digest:
+                raise HTTPException(409, '이 저장 요청은 이미 다른 표현에 사용됐어요.')
+            card = session.scalar(owned(uid).where(LearningCard.id == previous.card_id))
+            if card is None:
+                raise HTTPException(410, '이 요청으로 저장한 카드는 이미 삭제됐어요. 새로 저장할 수 있어요.')
+            return public(card)
         item, source = source_for(session, uid, aid, kind, source_id)
         key = key_for(item['expression'])
         statement = insert(LearningCard).values(user_id=uid, expression_key=key, expression=item['expression'],
                                                 notes=item['notes'], source=source)
         session.execute(statement.on_conflict_do_nothing(index_elements=['user_id', 'expression_key']))
-        return public(session.scalar(owned(uid).where(LearningCard.expression_key == key)))
+        card = session.scalar(owned(uid).where(LearningCard.expression_key == key))
+        session.add(LearningCardSave(user_id=uid, request_id=request_id, source_digest=digest, card_id=card.id))
+        return public(card)
 
 
 def list_cards(uid):

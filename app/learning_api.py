@@ -3,7 +3,7 @@
 from uuid import UUID
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
@@ -41,8 +41,8 @@ def list_cards(uid: str = Depends(user_id)):
 
 
 @router.post('/cards')
-def save_card(body: CardSource, uid: str = Depends(user_id)):
-    return learning_cards.save(UUID(uid), body.attempt_id, body.kind, body.source_id)
+def save_card(body: CardSource, request_id: UUID = Header(alias='Idempotency-Key'), uid: str = Depends(user_id)):
+    return learning_cards.save(UUID(uid), body.attempt_id, body.kind, body.source_id, request_id)
 
 
 @router.get('/cards/{cid}')

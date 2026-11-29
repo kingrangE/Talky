@@ -903,7 +903,7 @@ test('saving an expression keeps the source after a lost response and restores t
     if (url === path) return response({ ...cafeView, hints: [example], card_sources: [{ kind: 'example',
       id: 'iced-latte', hint_index: 0, saved_id: persisted ? saved.id : null }] });
     if (url === '/api/learning/cards' && options.method === 'POST') {
-      requests.push(JSON.parse(options.body));
+      requests.push({ body: JSON.parse(options.body), key: options.headers['Idempotency-Key'] });
       persisted = true;
       return requests.length === 1 ? response({ detail: '응답을 다시 확인해 주세요.' }, 503) : response(saved);
     }
@@ -917,12 +917,57 @@ test('saving an expression keeps the source after a lost response and restores t
     assert.match(document.querySelector('.learning [role=alert]').textContent, /응답을 다시/);
     assert.equal(cafeButton('저장됨'), undefined);
     await save();
-    assert.deepEqual(requests, Array(2).fill({ attempt_id: 'fixture', kind: 'example', source_id: 'iced-latte' }));
+    assert.match(requests[0].key, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(requests, Array(2).fill({
+      body: { attempt_id: 'fixture', kind: 'example', source_id: 'iced-latte' }, key: requests[0].key,
+    }));
     assert.equal(cafeButton('저장됨').disabled, true);
     assert.match(document.querySelector('.learn-card-save [role=status]').textContent, /저장됨/);
     await React.act(async () => root.render(null));
     await render();
     assert.equal(cafeButton('저장됨').disabled, true);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('deleted save stays deleted on replay and a fresh action gets a fresh request ID', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  const keys = [];
+  let savedId = null;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView,
+      hints: [{ label: '예문', lang: 'en', text: 'Can I get an iced latte?' }],
+      card_sources: [{ kind: 'example', id: 'iced-latte', hint_index: 0, saved_id: savedId }] });
+    if (url === '/api/learning/cards' && options.method === 'POST') {
+      keys.push(options.headers['Idempotency-Key']);
+      if (keys.length === 1) {
+        savedId = 'deleted-card';
+        return response({ detail: '응답을 놓쳤어요.' }, 503);
+      }
+      if (keys.length === 2) return response({ detail: '이미 삭제됐어요.' }, 410);
+      savedId = 'fresh-card';
+      return response({ id: savedId });
+    }
+    return response({}, 404);
+  };
+  const render = async () => React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  const save = async () => React.act(async () => { cafeButton('표현 카드로 저장').click(); await tick(); });
+  try {
+    await render();
+    await save();
+    savedId = null;
+    await React.act(async () => root.render(null));
+    await render();
+    await save();
+    assert.equal(keys[1], keys[0]);
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /이미 삭제/);
+    await save();
+    assert.notEqual(keys[2], keys[0]);
+    assert.equal(cafeButton('저장됨').disabled, true);
+    savedId = null;
+    await React.act(async () => { window.dispatchEvent(new Event('focus')); await tick(); });
+    assert.equal(cafeButton('표현 카드로 저장').disabled, false);
   } finally { history.replaceState({}, '', '/'); }
 });
 

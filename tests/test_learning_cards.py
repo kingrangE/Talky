@@ -1,11 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.api import app
-from app.db.models import LearningAttempt
+from app.db.models import LearningAttempt, LearningCardSave
 from app.learning_cards import key_for
 from test_learning import CHECK, TRANSCRIPT, VERDICT, WAV, advance, cafe, legacy_attempt, model, process, receipt, spoken, start
 
@@ -17,6 +17,10 @@ NOTES = {'meaning': '아이스 라테 한 잔 주세요.', 'usage': '공손하�
 
 def source(path, kind, name):
     return {'attempt_id': path.split('/')[-1], 'kind': kind, 'source_id': name}
+
+
+def save_card(client, payload, request_id=None):
+    return client.post(CARDS, json=payload, headers={'Idempotency-Key': str(request_id or uuid4())})
 
 
 def open_example(client, path):
@@ -43,15 +47,15 @@ def test_reviewed_example_is_owned_revealed_idempotent_and_preserves_snapshot(ca
     owner, other, scope, _ = cafe
     path = legacy_attempt(owner, scope)
     request = source(path, 'example', 'iced-latte')
-    assert owner.post(CARDS, json=request).status_code == 404
-    assert owner.post(CARDS, json={**request, 'expression': 'client text'}).status_code == 422
+    assert save_card(owner, request).status_code == 404
+    assert save_card(owner, {**request, 'expression': 'client text'}).status_code == 422
     assert TestClient(app).get(CARDS).status_code == 401
     displayed = open_example(owner, path)
     assert displayed['card_sources'] == [{'kind': 'example', 'id': 'iced-latte', 'hint_index': 2, 'saved_id': None}]
-    assert other.post(CARDS, json=request).status_code == 404
-    assert owner.post(CARDS, json={**request, 'source_id': 'missing'}).status_code == 404
+    assert save_card(other, request).status_code == 404
+    assert save_card(owner, {**request, 'source_id': 'missing'}).status_code == 404
     with TestClient(app, cookies=owner.cookies) as second, ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(client.post, CARDS, json=request) for client in (owner, second)]
+        jobs = [pool.submit(save_card, client, request) for client in (owner, second)]
         saved, duplicate = [job.result().json() for job in jobs]
         assert saved == duplicate
         assert owner.get(CARDS).json() == [saved]
@@ -65,14 +69,52 @@ def test_reviewed_example_is_owned_revealed_idempotent_and_preserves_snapshot(ca
         assert second.delete(item).json() == {'deleted': True}
         assert owner.delete(item).status_code == 404
         assert owner.get(CARDS).json() == []
-        recreated = owner.post(CARDS, json=request).json()
+        recreated = save_card(owner, request).json()
         assert recreated['id'] != saved['id']
         assert second.delete(item).status_code == 404
         with scope() as session:
             attempt = session.get(LearningAttempt, UUID(path.split('/')[-1]))
             attempt.definition = {**attempt.definition, 'version': 9}
         assert owner.get(f'{CARDS}/{recreated["id"]}').json() == recreated
-        assert owner.post(CARDS, json=request).status_code == 404
+        assert save_card(owner, request).status_code == 404
+
+
+def test_lost_save_response_replay_cannot_restore_a_deleted_card(cafe):
+    owner, other, scope, _ = cafe
+    path = start(owner)
+    open_example(owner, path)
+    payload = source(path, 'example', 'iced-latte')
+    request_id = uuid4()
+    assert owner.post(CARDS, json=payload).status_code == 422
+    assert save_card(owner, payload, 'invalid').status_code == 422
+    first = save_card(owner, payload, request_id)
+    assert first.status_code == 200
+    saved = first.json()
+    item = f'{CARDS}/{saved["id"]}'
+    with TestClient(app, cookies=owner.cookies) as second:
+        assert save_card(second, payload, request_id).json() == saved
+        assert second.delete(item).json() == {'deleted': True}
+        replay = save_card(owner, payload, request_id)
+        assert replay.status_code == 410
+        assert saved['expression'] not in replay.text
+        assert second.get(CARDS).json() == []
+        assert second.get(path).json()['card_sources'][0]['saved_id'] is None
+        assert save_card(owner, {**payload, 'source_id': 'other'}, request_id).status_code == 409
+        assert save_card(other, payload, request_id).status_code == 404
+        new = save_card(owner, payload).json()
+        assert new['id'] != saved['id']
+        assert second.delete(item).status_code == 404
+        assert save_card(second, payload, request_id).status_code == 410
+        assert second.get(CARDS).json() == [new]
+
+    other_path = start(other)
+    open_example(other, other_path)
+    independent = save_card(other, source(other_path, 'example', 'iced-latte'), request_id)
+    assert independent.status_code == 200 and independent.json()['id'] != new['id']
+    with scope() as session:
+        assert set(LearningCardSave.__table__.columns.keys()) == {'user_id', 'request_id', 'source_digest', 'card_id'}
+        receipts = session.query(LearningCardSave).filter_by(request_id=request_id).all()
+        assert {str(row.card_id) for row in receipts} == {saved['id'], independent.json()['id']}
 
 
 @pytest.mark.parametrize('notes', [None, 'not an object', {'meaning': '뜻만 있어요.'}, {**NOTES, 'variation': ['잘못된 필드']}])
@@ -85,8 +127,8 @@ def test_unusable_feedback_metadata_does_not_interrupt_completion_or_static_save
     assert attempt['completed'] and attempt['turn']['result']['suggested_expression'] == 'Could I have a latte?'
     assert 'expression_notes' not in attempt['turn']['result']
     assert all(item['kind'] != 'feedback' for item in attempt['card_sources'])
-    assert owner.post(CARDS, json=source(path, 'feedback', rid)).status_code == 404
-    assert owner.post(CARDS, json=source(path, 'example', 'iced-latte')).status_code == 200
+    assert save_card(owner, source(path, 'feedback', rid)).status_code == 404
+    assert save_card(owner, source(path, 'example', 'iced-latte')).status_code == 200
 
 
 def test_feedback_snapshots_exact_expression_and_never_copies_transcript(cafe, monkeypatch):
@@ -97,9 +139,9 @@ def test_feedback_snapshots_exact_expression_and_never_copies_transcript(cafe, m
     attempt = owner.get(path).json()
     assert attempt['card_sources'] == [{'kind': 'feedback', 'id': rid, 'saved_id': None}]
     request = source(path, 'feedback', rid)
-    assert other.post(CARDS, json=request).status_code == 404
+    assert save_card(other, request).status_code == 404
     monkeypatch.setattr('app.learning_evaluation.get_structured_llm', lambda *_a, **_kw: pytest.fail('save called a model'))
-    saved = owner.post(CARDS, json=request).json()
+    saved = save_card(owner, request).json()
     assert saved['expression'] == raw and saved['source']['id'] == rid and saved['source']['kind'] == 'feedback'
     assert all(saved[key] == value for key, value in NOTES.items())
     assert TRANSCRIPT not in str(saved) and 'evidence' not in saved
@@ -112,9 +154,9 @@ def test_normalized_duplicate_keeps_first_source_and_exact_expression(cafe, monk
     path = start(owner)
     open_example(owner, path)
     request = source(path, 'example', 'iced-latte')
-    first = owner.post(CARDS, json=request).json()
+    first = save_card(owner, request).json()
     rid = finish_with_notes(owner, monkeypatch, path, '  CAN I get an iced latte?  ', NOTES)
-    assert owner.post(CARDS, json=source(path, 'feedback', rid)).json() == first
+    assert save_card(owner, source(path, 'feedback', rid)).json() == first
     assert owner.get(CARDS).json() == [first]
 
 
@@ -127,7 +169,7 @@ def test_dessert_source_and_card_library_stay_hidden_until_example_hint(cafe, mo
     expression = 'The strawberry tart, please.'
     request = source(path, 'example', 'strawberry-tart')
     assert expression not in owner.get(path).text and expression not in owner.get(CARDS).text
-    assert owner.post(CARDS, json=request).status_code == 404
+    assert save_card(owner, request).status_code == 404
     spoken(monkeypatch, 'choose_serving', 'I will eat it here.')
     model(monkeypatch, dict(outcome='achieved', action_id='choose_serving', evidence='eat it here',
                            guidance=f'이렇게 말해요. {expression}', suggested_expression=expression, expression_notes=NOTES))
@@ -136,13 +178,13 @@ def test_dessert_source_and_card_library_stay_hidden_until_example_hint(cafe, mo
     process('learning')
     assert expression not in owner.get(path).text
     assert expression not in owner.get('/api/learning/turns/' + followup.split('/')[-1]).text
-    assert owner.post(CARDS, json=source(path, 'feedback', followup.split('/')[-1])).status_code == 404
+    assert save_card(owner, source(path, 'feedback', followup.split('/')[-1])).status_code == 404
 
     review = start(owner, lesson=CHECK)
     assert expression not in owner.put(review + '/hints/1').text
     assert expression not in owner.put(review + '/hints/2').text
     params = source(review, 'example', 'strawberry-tart')
-    assert owner.post(CARDS, json=params).status_code == 404
+    assert save_card(owner, params).status_code == 404
     assert expression in owner.put(review + '/hints/3').text
-    assert owner.post(CARDS, json=params).json()['expression'] == expression
+    assert save_card(owner, params).json()['expression'] == expression
     assert other.get(CARDS).json() == []

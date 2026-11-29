@@ -26,6 +26,7 @@ def test_runtime_role_can_write_but_cannot_change_schema(monkeypatch):
             connection.exec_driver_sql('CREATE TABLE public.alembic_version (version_num text)')
             connection.exec_driver_sql('CREATE TABLE public.probe (id int primary key, value text)')
             connection.exec_driver_sql('CREATE TABLE public.learning_cards (id int primary key, value text)')
+            connection.exec_driver_sql('CREATE TABLE public.learning_card_saves (id int primary key)')
         monkeypatch.setattr(runtime_role, 'get_engine', lambda: owner)
         monkeypatch.setenv('RUNTIME_DB_USER', role)
         monkeypatch.setenv('RUNTIME_DB_PASSWORD', 'local@runtime:%test')
@@ -38,8 +39,11 @@ def test_runtime_role_can_write_but_cannot_change_schema(monkeypatch):
             connection.exec_driver_sql("INSERT INTO public.learning_cards VALUES (1, 'snapshot')")
             assert connection.scalar(text('SELECT value FROM public.learning_cards')) == 'snapshot'
             connection.exec_driver_sql('DELETE FROM public.learning_cards WHERE id = 1')
+            connection.exec_driver_sql('INSERT INTO public.learning_card_saves VALUES (1)')
+            assert connection.scalar(text('SELECT id FROM public.learning_card_saves')) == 1
         for sql in ['CREATE TABLE public.forbidden (id int)', 'ALTER TABLE public.probe ADD COLUMN forbidden int',
-                    'SELECT * FROM public.alembic_version', "UPDATE public.learning_cards SET value = 'changed'"]:
+                    'SELECT * FROM public.alembic_version', "UPDATE public.learning_cards SET value = 'changed'",
+                    'UPDATE public.learning_card_saves SET id = 2', 'DELETE FROM public.learning_card_saves']:
             with pytest.raises(DBAPIError):
                 with runtime.begin() as connection:
                     connection.exec_driver_sql(sql)

@@ -3,6 +3,16 @@ import { api, json, withDeadline } from './api.js';
 
 const route = '/learning/cards';
 
+function storedSave(key, value) {
+  try {
+    if (value === undefined) return window.sessionStorage.getItem(key);
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // The mounted button retains the request when browser storage is unavailable.
+  }
+}
+
 function request(signal, path, options) {
   return withDeadline(signal, 8000, scoped => api(path, { ...options, signal: scoped }));
 }
@@ -12,27 +22,48 @@ export function SaveExpression({ attemptId, source, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const scope = useRef(null);
+  const pendingSave = useRef(null);
+  const storageKey = `talky:card-save:${attemptId}:${source.kind}:${source.id}`;
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
     return () => controller.abort();
   }, []);
-  useEffect(() => setSaved(source.saved_id), [source.saved_id]);
+  function clearSave() {
+    pendingSave.current = null;
+    storedSave(storageKey, null);
+  }
+
+  useEffect(() => {
+    setSaved(source.saved_id);
+    if (source.saved_id && !busy) clearSave();
+  }, [source]);
 
   async function save() {
     const { signal } = scope.current;
     setBusy(true);
     setError('');
+    const requestId = pendingSave.current ?? storedSave(storageKey) ?? crypto.randomUUID();
+    pendingSave.current = requestId;
+    storedSave(storageKey, requestId);
     try {
-      const card = await request(signal, route, json('POST', {
-        attempt_id: attemptId, kind: source.kind, source_id: source.id,
-      }));
+      const card = await request(signal, route, {
+        ...json('POST', { attempt_id: attemptId, kind: source.kind, source_id: source.id }),
+        headers: { 'Idempotency-Key': requestId },
+      });
       if (!signal.aborted) {
+        clearSave();
         setSaved(card.id);
         onSaved();
       }
     } catch (err) {
-      if (!signal.aborted) setError(err.message);
+      if (!signal.aborted) {
+        if (err.status === 410 || err.status === 409) {
+          clearSave();
+          onSaved();
+        }
+        setError(err.message);
+      }
     } finally {
       if (!signal.aborted) setBusy(false);
     }

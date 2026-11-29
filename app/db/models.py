@@ -86,6 +86,15 @@ class LearningCard(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class LearningCardSave(Base):
+    __tablename__ = 'learning_card_saves'
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    source_digest: Mapped[str] = mapped_column(String(64))
+    card_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+
+
 class LearningStart(Base):
     __tablename__ = 'learning_starts'
 

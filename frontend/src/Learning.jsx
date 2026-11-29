@@ -48,6 +48,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
   const captureRequest = useRef(0);
   const playback = useRef(null);
   const startKey = useRef(null);
+  const cardRead = useRef(0);
   const attemptPath = `/learning/attempts/${encodeURIComponent(attemptId)}`;
   const screen = !attemptId ? 'home' : data?.completed ? 'result' : 'lesson';
   const followupOpen = data?.followup?.state === 'open';
@@ -313,10 +314,22 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
   const feedbackCard = data?.card_sources?.find(source => source.kind === 'feedback');
   function syncCardSources() {
     const { signal } = scope.current;
+    const read = ++cardRead.current;
     void learningApi(signal, attemptPath).then(attempt => {
-      if (!signal.aborted) setData(value => ({ ...value, card_sources: attempt.card_sources }));
+      if (!signal.aborted && read === cardRead.current) {
+        setData(value => value?.card_sources && attempt.card_sources ? {
+          ...value,
+          card_sources: value.card_sources.map(source =>
+            attempt.card_sources.find(item => item.kind === source.kind && item.id === source.id) ?? source),
+        } : value);
+      }
     }, () => {});
   }
+  useEffect(() => {
+    if (!attemptId) return;
+    window.addEventListener('focus', syncCardSources);
+    return () => window.removeEventListener('focus', syncCardSources);
+  }, [attemptId]);
   const displayedHints = (examplesOnly = false) => (data.hints ?? []).map((item, index) => {
     const source = data.card_sources?.find(card => card.kind === 'example' && card.hint_index === index);
     if (examplesOnly && !source) return null;
