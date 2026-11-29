@@ -377,7 +377,8 @@ def process_turn(job):
             row.transcript = transcript
             row.language = language
             release_audio(session, row)
-            if uncertain:
+            # A brief drink name has too little context to trust recognizer confidence alone.
+            if uncertain or len(transcript.split()) <= 2:
                 row.status = 'confirm'
                 row.lease_until = None
                 return

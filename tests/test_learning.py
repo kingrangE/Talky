@@ -208,6 +208,20 @@ def test_capacity_expiry_and_fencing(cafe, monkeypatch):
     assert not owner.get(three).json()['completed']
 
 
+def test_short_menu_order_can_pass_after_confirmation(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('Tea, please.', 'en', False))
+    model(monkeypatch, {**VERDICT, 'evidence': 'Tea'})
+    assert owner.put(turn, content=WAV).status_code == 200
+    process('learning')
+    assert owner.get(path).json()['turn']['status'] == 'confirm'
+    assert owner.put(turn + '/confirmation', json={'accept': True}).json()['confirmed']
+    process('learning')
+    assert owner.get(path).json()['completed']
+
+
 def test_audio_errors_and_uncommitted_file_cleanup(cafe, monkeypatch):
     owner, _, scope, store = cafe
     path = start(owner)
