@@ -4,6 +4,7 @@ import { playAudio, playbackMessage, recordingMessage, startCapture, stopPlaybac
 import { Icon, Mark } from './icons.jsx';
 import { Exam } from './Exam.jsx';
 import Learning from './Learning.jsx';
+import ExpressionCards from './ExpressionCards.jsx';
 import { streamPcm } from './pcm.js';
 
 export function Notice({ children }) {
@@ -506,6 +507,7 @@ export default function App() {
     return params.has('learning') ? 'learning' : params.has('exam') ? 'exam' : 'chat';
   });
   const [learningAttempt, setLearningAttempt] = useState(() => new URLSearchParams(location.search).get('lesson'));
+  const [learningCards, setLearningCards] = useState(() => new URLSearchParams(location.search).has('cards'));
   const [navOpen, setNavOpen] = useState(false);
   async function checkLogin() {
     setError('');
@@ -526,9 +528,9 @@ export default function App() {
   }, []);
   function choose(id) { setCid(id); openView('chat'); const url = new URL(location.href); if (id) url.searchParams.set('c', id); else url.searchParams.delete('c'); history.replaceState({}, '', url); }
   function openView(next) {
-    setView(next); setNavOpen(false); setLearningAttempt(null);
+    setView(next); setNavOpen(false); setLearningAttempt(null); setLearningCards(false);
     const url = new URL(location.href);
-    for (const param of ['exam', 'tts', 'learning', 'lesson']) url.searchParams.delete(param);
+    for (const param of ['exam', 'tts', 'learning', 'lesson', 'cards']) url.searchParams.delete(param);
     if (next !== 'chat') url.searchParams.set(next, '1');
     history.replaceState({}, '', url);
   }
@@ -539,9 +541,17 @@ export default function App() {
     else url.searchParams.delete('lesson');
     history.replaceState({}, '', url);
   }
+  function showLearningCards(open) {
+    setLearningCards(open);
+    const url = new URL(location.href);
+    if (open) url.searchParams.set('cards', '1');
+    else url.searchParams.delete('cards');
+    history.replaceState({}, '', url);
+  }
   if (user === undefined) return <main className="loading-screen"><div className="brand"><Mark/>talky.</div><p role="status">대화를 준비하고 있어요…</p><Notice>{error}</Notice>{error && <button className="primary" onClick={checkLogin}>다시 연결</button>}</main>;
   if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => setView('chat')}>로그인으로 돌아가기</button></header><Exam/></main>;
   if (!user) return <Auth onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); if (view !== 'learning') choose(null); }}/>;
   return <div className="app-shell"><button className="mobile-nav-button quiet" onClick={() => setNavOpen(!navOpen)} aria-expanded={navOpen} aria-controls="sidebar">{navOpen ? '메뉴 닫기' : '메뉴 열기'}</button><aside id="sidebar" className={`sidebar ${navOpen ? 'open' : ''}`}><a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}><Mark/>talky<span className="brand-period">.</span></a><button className="primary new-conversation" onClick={() => choose(null)}><Icon name="plus" size={18}/>새 대화</button><nav aria-label="학습 메뉴"><button className={view === 'chat' ? 'selected' : ''} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => openView('chat')}><Icon name="chat"/>영어 회화</button><button className={view === 'exam' ? 'selected' : ''} aria-current={view === 'exam' ? 'page' : undefined} onClick={() => openView('exam')}><Icon name="book"/>스피킹 모의고사</button><button className={view === 'learning' ? 'selected' : ''} aria-current={view === 'learning' ? 'page' : undefined} onClick={() => openView('learning')}><Icon name="book"/>회화 학습</button></nav><section className="history"><h2>내 대화</h2><Notice>{error}</Notice>{!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}<div className="history-list">{list.map(item => <button key={item.id} className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}><Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>{item.ended_at && <span className="sr-only">종료됨</span>}</button>)}</div>{(page > 0 || list.length === 50) && <div className="history-pages"><button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span><button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button></div>}</section><footer className="sidebar-footer"><span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span><button className="icon-button" aria-label="로그아웃" onClick={async () => { try { await api('/auth/logout', { method: 'POST' }); setUser(null); setCid(null); setList([]); openView('chat'); } catch (err) { setError(err.message); } }}><Icon name="logout" size={18}/></button></footer></aside><main className="workspace">{view === 'chat' ? <Conversation cid={cid} onCreated={choose} onRefresh={refresh} onTitleChange={updateListTitle} user={user}/> :
-    view === 'learning' ? <Learning attemptId={learningAttempt} onNavigate={openLearningAttempt}/> : <Exam/>}</main></div>;
+    view === 'learning' ? (learningCards ? <ExpressionCards onBack={() => showLearningCards(false)}/> :
+      <Learning attemptId={learningAttempt} onNavigate={openLearningAttempt} onCards={() => showLearningCards(true)}/>) : <Exam/>}</main></div>;
 }

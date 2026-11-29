@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, json, withDeadline } from './api.js';
 import { playAudio, playbackMessage, recordingMessage, startCapture } from './audio.js';
+import { SaveExpression } from './ExpressionCards.jsx';
 import './learning.css';
 
 const steps = ['한 문장으로 요청하기', '짧게 주고받기', '달라진 상황에 대응하기', '내 이야기를 이어가기', '의견과 이유 나누기'];
@@ -28,11 +29,11 @@ function learningApi(signal, path, options = {}, timeout = 8000) {
   return withDeadline(signal, timeout, requestSignal => api(path, { ...options, signal: requestSignal }));
 }
 
-export default function Learning({ attemptId, onNavigate }) {
-  return <LearningScreen key={attemptId || 'home'} attemptId={attemptId} onNavigate={onNavigate}/>;
+export default function Learning({ attemptId, onNavigate, onCards }) {
+  return <LearningScreen key={attemptId || 'home'} attemptId={attemptId} onNavigate={onNavigate} onCards={onCards}/>;
 }
 
-function LearningScreen({ attemptId, onNavigate }) {
+function LearningScreen({ attemptId, onNavigate, onCards }) {
   const [data, setData] = useState(null);
   const [turn, setTurn] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -47,6 +48,7 @@ function LearningScreen({ attemptId, onNavigate }) {
   const captureRequest = useRef(0);
   const playback = useRef(null);
   const startKey = useRef(null);
+  const cardRead = useRef(0);
   const attemptPath = `/learning/attempts/${encodeURIComponent(attemptId)}`;
   const screen = !attemptId ? 'home' : data?.completed ? 'result' : 'lesson';
   const followupOpen = data?.followup?.state === 'open';
@@ -309,6 +311,33 @@ function LearningScreen({ attemptId, onNavigate }) {
   const stage = data?.stage_completion;
   const offer = data?.next_course;
   const isCheck = data?.lesson_id === "dessert-check";
+  const feedbackCard = data?.card_sources?.find(source => source.kind === 'feedback');
+  function syncCardSources() {
+    const { signal } = scope.current;
+    const read = ++cardRead.current;
+    void learningApi(signal, attemptPath).then(attempt => {
+      if (!signal.aborted && read === cardRead.current) {
+        setData(value => value?.card_sources && attempt.card_sources ? {
+          ...value,
+          card_sources: value.card_sources.map(source =>
+            attempt.card_sources.find(item => item.kind === source.kind && item.id === source.id) ?? source),
+        } : value);
+      }
+    }, () => {});
+  }
+  useEffect(() => {
+    if (!attemptId) return;
+    window.addEventListener('focus', syncCardSources);
+    return () => window.removeEventListener('focus', syncCardSources);
+  }, [attemptId]);
+  const displayedHints = (examplesOnly = false) => (data.hints ?? []).map((item, index) => {
+    const source = data.card_sources?.find(card => card.kind === 'example' && card.hint_index === index);
+    if (examplesOnly && !source) return null;
+    return <div className="learn-hint" key={item.label}>
+      <p><strong>{item.label}</strong> <span lang={item.lang}>{item.text}</span></p>
+      {source && <SaveExpression key={source.id} attemptId={attemptId} source={source} onSaved={syncCardSources}/>}
+    </div>;
+  });
   const title = screen === "result" ? data.success : screen === "lesson" ? data?.title || "수업" : "회화 학습";
   const sceneDialogue = (line, label) => <>
     <h2 className="learn-bubble" lang="en">{line}</h2>
@@ -357,7 +386,10 @@ function LearningScreen({ attemptId, onNavigate }) {
 
   return <section className="learning">
     <div>
-      {attemptId && <button className="learn-back" onClick={() => onNavigate(null)}>‹ 회화 학습</button>}
+      <nav className="learn-menu" aria-label="회화 학습 메뉴">
+        {attemptId && <button className="learn-back" onClick={() => onNavigate(null)}>‹ 회화 학습</button>}
+        <button className="learn-secondary" onClick={onCards}>내 표현 카드</button>
+      </nav>
       <h1 className="learn-title" ref={heading} tabIndex={-1}>{title}</h1>
       {screen === "home" && data && <>
         {current && <article className="learn-card">
@@ -407,7 +439,7 @@ function LearningScreen({ attemptId, onNavigate }) {
                 <p>현재 음성 인식에는 {data.processing_providers.stt}, 평가가 필요한 경우에는 {data.processing_providers.evaluation}을 사용해요.</p>}
             </details>
             {recorder}
-            {data.hints.map(item => <p className="learn-hint" key={item.label}><strong>{item.label}</strong> <span lang={item.lang}>{item.text}</span></p>)}
+            {displayedHints()}
             {data.hints.length < (data.hint_labels?.length ?? 0) && <button className="learn-secondary"
                 disabled={locked} onClick={showHint}>{data.hint_labels[data.hints.length]} 힌트 열기</button>}
             {data.completed_actions?.length > 0 && <p>완료 · {data.completed_actions.join(', ')}</p>}
@@ -421,7 +453,11 @@ function LearningScreen({ attemptId, onNavigate }) {
         {(!isCheck || stage?.attempt_id !== data.id) && <p>{stage ? '이번 장면 · ' : ''}{completionLabels[data.completion]}</p>}
         {data.variant && <p>난이도 {variants[data.variant]} · {data.completed_actions.join(', ')}</p>}
         <p role="status">{data.turn?.result?.guidance}</p>
-        {data.turn?.result?.suggested_expression && <p className="learn-hint" lang="en">{data.turn.result.suggested_expression}</p>}
+        {data.turn?.result?.suggested_expression && <div className="learn-hint">
+          <p lang="en">{data.turn.result.suggested_expression}</p>
+          {feedbackCard && <SaveExpression key={feedbackCard.id} attemptId={attemptId} source={feedbackCard} onSaved={syncCardSources}/>}
+        </div>}
+        {displayedHints(true)}
         {data.followup && <section className="learn-followup" aria-labelledby="learn-followup-title">
           <h2 id="learn-followup-title">선택 연습</h2>
           {followupOpen && <>
