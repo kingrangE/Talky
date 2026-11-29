@@ -162,11 +162,11 @@ def test_learning_schema_is_additive_and_required(migration_db):
         before = set(inspect(connection).get_table_names())
         uid = uuid.uuid4()
         connection.execute(text("INSERT INTO users (id) VALUES (:id)"), {"id": uid})
-    migrate("upgrade", "0014_learning")
+    migrate("upgrade", "0015_learning_starts")
     with engine.connect() as connection:
         check_schema(connection)
         assert set(inspect(connection).get_table_names()) - before == {
-            'learning_attempts', 'learning_turns', 'learning_clerk_audio',
+            'learning_attempts', 'learning_turns', 'learning_clerk_audio', 'learning_starts',
         }
         assert connection.scalar(text("SELECT id FROM users")) == uid
     migrate("downgrade", previous)

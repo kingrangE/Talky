@@ -67,6 +67,15 @@ def receipt(path, key=None):
     return path + '/turns/' + str(key or uuid4())
 
 
+def legacy_attempt(client, scope):
+    uid = UUID(client.get('/api/auth/me').json()['id'])
+    with scope() as session:
+        attempt = LearningAttempt(user_id=uid, request_id=uuid4(), lesson='cafe', definition=CAFE)
+        session.add(attempt)
+        session.flush()
+        return '/api/learning/attempts/' + str(attempt.id)
+
+
 def process(kind):
     job = learning.claim()
     if job['kind'] == 'learning_clerk':
@@ -105,7 +114,7 @@ def test_owned_idempotent_start_and_completion(cafe, monkeypatch):
     assert results[0] == results[1] and results[0]['status'] == 'queued'
     assert owner.put(turn, content=WAV + b'changed').status_code == 409
     assert owner.put(receipt(path), content=WAV).status_code == 409
-    assert owner.put(receipt(start(owner), turn.split('/')[-1]), content=WAV).status_code == 409
+    assert owner.put(receipt(legacy_attempt(owner, scope), turn.split('/')[-1]), content=WAV).status_code == 409
     assert owner.get(path+'/clerk-audio').status_code == 503
     with scope() as session:
         assert session.scalar(select(func.count()).select_from(LearningTurn)) == 1
@@ -177,7 +186,8 @@ def test_uncertainty_korean_and_invalid_verdict(cafe, monkeypatch):
 
 def test_capacity_expiry_and_fencing(cafe, monkeypatch):
     owner, other, scope, _ = cafe
-    one, two, three = (start(owner) for _ in range(3))
+    one = start(owner)
+    two, three = (legacy_attempt(owner, scope) for _ in range(2))
     assert owner.put(receipt(one), content=WAV).status_code == 200
     assert owner.put(receipt(two), content=WAV).status_code == 200
     assert owner.put(receipt(three), content=WAV).status_code == 429
@@ -356,3 +366,56 @@ def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):
     timer = owner.get(path).json()['record_seconds']
     slightly_late = neural2.encode(b'\x00\x00' * int(neural2.RATE * (timer + 0.25)))
     assert owner.put(receipt(path), content=slightly_late).status_code == 200
+
+
+def test_cafe_tabs_resume_the_same_order_and_replay_after_completion(cafe):
+    owner, other, scope, _ = cafe
+    keys = [uuid4() for _ in range(3)]
+    with TestClient(app, cookies=owner.cookies) as second_tab:
+        assert second_tab.get('/api/learning').json()['active_id'] is None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(start, owner, keys[0])
+            second = pool.submit(start, second_tab, keys[1])
+            path = first.result()
+            assert second.result() == path
+
+        turn = receipt(path)
+        assert owner.put(turn, content=WAV).status_code == 200
+        assert start(second_tab, keys[2]) == path
+        assert start(owner, keys[1]) == path
+        assert second_tab.get('/api/learning').json()['active_id'] == path.split('/')[-1]
+        assert second_tab.get(path).json()['turn']['status'] == 'queued'
+        assert other.get(path).status_code == 404
+        assert owner.put(f'/api/learning/starts/{keys[1]}', json={'lesson': 'another'}).status_code == 409
+        with scope() as session:
+            assert session.scalar(select(func.count()).select_from(LearningAttempt)) == 1
+
+        process('learning')
+        assert owner.get('/api/learning').json()['result_id'] == path.split('/')[-1]
+        assert second_tab.get(path).json()['completed']
+        assert start(second_tab, keys[2]) == path
+        new_path = start(second_tab)
+        assert new_path != path and not second_tab.get(new_path).json()['completed']
+        assert start(owner, keys[1]) == path
+
+
+def test_legacy_empty_cafe_attempt_does_not_hide_an_order(cafe, monkeypatch):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    assert owner.put(turn, content=WAV).status_code == 200
+    newer_empty = legacy_attempt(owner, scope)
+    assert owner.get(newer_empty).json()['turn'] is None
+    assert owner.get('/api/learning').json()['active_id'] == path.split('/')[-1]
+    assert start(owner) == path
+
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (TRANSCRIPT, 'en', True))
+    process('learning')
+    assert owner.get(path).json()['turn']['status'] == 'confirm'
+    assert start(owner) == path
+    assert owner.put(turn + '/confirmation', json={'accept': True}).status_code == 200
+    process('learning')
+    assert owner.get('/api/learning').json() == {
+        'active_id': None, 'completed': True, 'result_id': path.split('/')[-1],
+    }
+    assert owner.get(newer_empty).json()['turn'] is None

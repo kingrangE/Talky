@@ -59,6 +59,14 @@ class LearningAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class LearningStart(Base):
+    __tablename__ = 'learning_starts'
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('learning_attempts.id', ondelete='CASCADE'), index=True)
+
+
 class LearningJob:
     status: Mapped[str] = mapped_column(String(24), default='queued')
     attempts: Mapped[int] = mapped_column(default=0)

@@ -12,7 +12,7 @@ from app.audio import neural2
 from app.audio.validation import validate_audio
 from app.conversation import _discard
 from app.db.job_notifications import notify_jobs
-from app.db.models import LearningAttempt, LearningClerkAudio, LearningTurn, PendingAudioDeletion
+from app.db.models import LearningAttempt, LearningClerkAudio, LearningStart, LearningTurn, PendingAudioDeletion
 from app.db.postgres import session_scope
 from app.learning_lesson import CAFE
 from app.mock_exam.privacy import audio_store
@@ -24,6 +24,7 @@ JOB_SECONDS = 90
 ACTIVE_PER_USER = 2
 ACTIVE_TOTAL = 64
 QUEUE_LOCK = 74201981
+START_LOCK = 74201982
 MAX_TRIES = 3
 WORK = ('queued', 'processing')
 ACTIVE = (*WORK, 'confirm')
@@ -74,15 +75,23 @@ def public_attempt(session, attempt):
             'turn': public_turn(last), 'record_seconds': recording_timer}
 
 
+def progress(session, uid, lesson):
+    attempts = select(LearningAttempt).where(LearningAttempt.user_id == uid, LearningAttempt.lesson == lesson)
+    completed = session.scalar(attempts.where(LearningAttempt.completed_at.is_not(None))
+                               .order_by(LearningAttempt.completed_at.desc(), LearningAttempt.id.desc()).limit(1))
+    submitted = select(LearningTurn.id).where(LearningTurn.attempt_id == LearningAttempt.id)
+    pending = submitted.where(LearningTurn.status.in_(ACTIVE), LearningTurn.expires_at > now()).exists()
+    unfinished = attempts.where(LearningAttempt.completed_at.is_(None))
+    if completed:
+        unfinished = unfinished.where(or_(pending, LearningAttempt.created_at > completed.completed_at))
+    active = session.scalar(unfinished.order_by(pending.desc(), submitted.exists().desc(),
+                                                LearningAttempt.created_at.desc(), LearningAttempt.id.desc()).limit(1))
+    return active, completed
+
+
 def home(uid):
     with session_scope() as session:
-        query = select(LearningAttempt).where(LearningAttempt.user_id == uid, LearningAttempt.lesson == 'cafe')
-        order = (LearningAttempt.created_at.desc(), LearningAttempt.id.desc())
-        active = session.scalar(query.where(LearningAttempt.completed_at.is_(None)).order_by(*order).limit(1))
-        completed = session.scalar(query.where(LearningAttempt.completed_at.is_not(None))
-                                   .order_by(LearningAttempt.completed_at.desc()).limit(1))
-        if active and completed and active.created_at <= completed.created_at:
-            active = None
+        active, completed = progress(session, uid, 'cafe')
         return {'completed': completed is not None, 'active_id': active.id if active else None,
                 'result_id': completed.id if completed else None}
 
@@ -115,14 +124,22 @@ def enqueue_speech(session, definition):
 
 def start(uid, rid, lesson):
     with session_scope() as session:
-        if lesson == 'cafe':
-            session.execute(insert(LearningAttempt).values(
-                user_id=uid, request_id=rid, lesson=lesson, definition=CAFE,
-            ).on_conflict_do_nothing(index_elements=['user_id', 'request_id']))
-        attempt = session.scalar(select(LearningAttempt).where(
-            LearningAttempt.user_id == uid, LearningAttempt.request_id == rid))
+        session.execute(text('SELECT pg_advisory_xact_lock(:key, hashtext(:account))'),
+                        {'key': START_LOCK, 'account': str(uid)})
+        replay = session.get(LearningStart, (uid, rid))
+        attempt = (owned(session, uid, replay.attempt_id) if replay else session.scalar(select(LearningAttempt).where(
+            LearningAttempt.user_id == uid, LearningAttempt.request_id == rid)))
         if attempt is None:
-            raise missing()
+            if lesson != 'cafe':
+                raise missing()
+            attempt, _ = progress(session, uid, lesson)
+            if attempt is None:
+                attempt = LearningAttempt(user_id=uid, request_id=rid, lesson=lesson, definition=CAFE)
+                session.add(attempt)
+                session.flush()
+            else:
+                # A resumed request still needs to replay to this exact attempt after completion.
+                session.add(LearningStart(user_id=uid, request_id=rid, attempt_id=attempt.id))
         if attempt.lesson != lesson:
             raise HTTPException(409, '이미 다른 수업에 사용한 요청이에요.')
         enqueue_speech(session, attempt.definition)
