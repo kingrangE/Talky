@@ -450,14 +450,6 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
           <Scene label={data.role} id={data.lesson_id} lesson/>
           <div className="learn-body">
             {sceneDialogue(data.line, data.lesson_id === "directions" ? "지나가는 사람 대사 듣기" : "점원 대사 듣기")}
-            <details className="learn-hint">
-              <summary>녹음 및 데이터 처리 안내</summary>
-              <p>보낸 녹음을 전사하고 평가해요. 원본은 암호화해 저장하고 전사가 끝나거나 작업이 최종 실패 또는 만료되면 삭제 대기열에 넣어요.</p>
-              {review ? <p>전사는 답을 확인하는 데 사용한 뒤 지워요. 카드를 삭제하면 말하기 복습 기록도 삭제돼요.</p> :
-                <p>거절한 전사와 확인 시간이 지난 전사, 작업이 최종 실패한 전사는 지워요. 유효한 전사와 피드백, 평가 근거와 완료 기록은 계정에 남아요.</p>}
-              {data.processing_providers &&
-                <p>현재 음성 인식에는 {data.processing_providers.stt}, 평가가 필요한 경우에는 {data.processing_providers.evaluation}을 사용해요.</p>}
-            </details>
             {recorder}
             {displayedHints()}
             {data.hints.length < (data.hint_labels?.length ?? 0) && <button className="learn-secondary"
