@@ -65,6 +65,9 @@
 .learning .learn-lessons .learn-actions { display: flex; flex-wrap: wrap; }
 .learning .learn-followup { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--learn-line); }
 .learning .learn-followup p { margin-top: 8px; }
+.learning .learn-variants { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.learning .learn-variants button[aria-pressed="true"] { background: #ffe2d6; border-color: #d27b64; }
+.learning .learn-course { margin-top: 16px; word-break: keep-all; }
 .learning .learn-actions { display: grid; gap: 11px; margin: 14px 0 8px; }
 .learning .learn-action, .learning .learn-secondary, .learning .learn-back {
   min-height: 44px;

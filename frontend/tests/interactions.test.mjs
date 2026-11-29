@@ -819,3 +819,73 @@ for (const followup of [false, true]) test(`catalog ${followup ? 'follow-up' : '
     assert.ok(cafeButton('전사 확인'));
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('stage two keeps question identity and replaces the answered question after polling', async t => {
+  history.replaceState({}, '', '/?learning=1&lesson=cafe-stage-two-fixture');
+  const path = '/api/learning/attempts/cafe-stage-two-fixture';
+  const initial = { ...cafeView, lesson_id: 'cafe-stage-two', variant: 'challenge', question_id: 'both',
+    line: 'What size, and is that for here or to go?', turn: { id: 'stage-two-turn', status: 'queued', question_id: 'both' } };
+  let polls = 0;
+  globalThis.fetch = async url => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === path) return response(polls < 3 ? initial : { ...initial, question_id: 'serving', turn: null,
+      line: 'Is that for here or to go?', completed_actions: ['사이즈 전달'] });
+    if (url === '/api/learning/turns/stage-two-turn') {
+      polls++;
+      if (polls === 1) return response({ id: 'stage-two-turn', status: 'stage2_v1_confirm' });
+      if (polls === 2) return response({ id: 'stage-two-turn', status: 'confirm', question_id: 'serving', transcript: 'wrong prompt' });
+      return response({ id: 'stage-two-turn', status: 'evaluated', question_id: 'both',
+        result: { outcome: 'retry', question_changed: true } });
+    }
+    return response({}, 404);
+  };
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await React.act(async () => root.render(React.createElement(App)));
+    for (const ms of [700, 1000]) {
+      await React.act(async () => t.mock.timers.tick(ms));
+      assert.match(document.querySelector('.learning [role=alert]').textContent, /연결하고 있어요/);
+      assert.doesNotMatch(document.querySelector('.learning').textContent, /wrong prompt/);
+    }
+    await React.act(async () => t.mock.timers.tick(1000));
+    assert.equal(document.querySelector('.learn-bubble').textContent, 'Is that for here or to go?');
+    assert.match(document.querySelector('.learning').textContent, /완료 · 사이즈 전달/);
+    assert.equal(document.querySelector('.learning [role=alert]'), null);
+    assert.equal(cafeButton('말하기').disabled, false);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('stage two sends the displayed selection and discloses a different already open variant', async () => {
+  history.replaceState({}, '', '/?learning=1');
+  const offer = { title: '카페에서 주문 마무리하기', lesson_id: 'cafe-stage-two', selected: 'basic', recommended: 'basic',
+    reason: '질문을 하나씩 연습해요.' };
+  let request;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning') return response({ next_course: offer, route: [] });
+    if (url === '/api/learning/stage-two/selection') {
+      return response({ ...offer, selected: JSON.parse(options.body).variant });
+    }
+    if (url.startsWith('/api/learning/starts/')) {
+      request = JSON.parse(options.body);
+      return response({ id: 'held', variant: 'help' });
+    }
+    if (url === '/api/learning/attempts/held') return response({ ...cafeView, id: 'held', lesson_id: 'cafe-stage-two',
+      variant: 'help', question_id: 'size', line: 'What size would you like?' });
+    return response({}, 404);
+  };
+  const click = async name => React.act(async () => { cafeButton(name).click(); await tick(); });
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await click('도전');
+    assert.equal(cafeButton('도전').getAttribute('aria-pressed'), 'true');
+    await click('2단계 수업 시작');
+    assert.deepEqual(request, { lesson: 'cafe-stage-two', variant: 'challenge' });
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /도움 난이도/);
+    assert.equal(new URLSearchParams(location.search).has('lesson'), false);
+    await click('2단계 수업 이어하기');
+    assert.match(document.querySelector('.learning').textContent, /난이도 도움/);
+  } finally { history.replaceState({}, '', '/'); }
+});
