@@ -202,6 +202,21 @@ def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_d
         check_schema(connection)
         assert connection.execute(text('SELECT DISTINCT followup FROM learning_turns')).scalar_one() is False
         assert connection.execute(text('SELECT followup_skipped_at FROM learning_attempts')).scalar_one() is None
+    with engine.begin() as connection:
+        connection.execute(text("""
+            UPDATE learning_turns
+            SET followup = true, status = CASE WHEN status = 'failed' THEN 'queued'
+                                              WHEN status = 'discarded' THEN 'processing' ELSE status END
+            WHERE status != 'evaluated'
+        """))
+    migrate("upgrade", "0018_learning_followup_queue")
+    with engine.connect() as connection:
+        assert set(connection.scalars(text('SELECT status FROM learning_turns'))) == {
+            'followup_queued', 'followup_processing', 'followup_confirm', 'evaluated',
+        }
+    migrate("downgrade", "0017_learning_followup")
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM learning_turns WHERE status LIKE 'followup_%'")) == 3
     migrate("downgrade", "0016_discard_failed_transcripts")
     with engine.connect() as connection:
         assert connection.scalar(text('SELECT count(*) FROM learning_turns')) == 4

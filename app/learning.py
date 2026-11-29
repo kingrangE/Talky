@@ -27,7 +27,9 @@ QUEUE_LOCK = 74201981
 START_LOCK = 74201982
 MAX_TRIES = 3
 WORK = ('queued', 'processing')
-ACTIVE = (*WORK, 'confirm')
+FOLLOWUP_PREFIX = 'followup_'
+TURN_WORK = (*WORK, *(FOLLOWUP_PREFIX + status for status in WORK))
+ACTIVE = (*TURN_WORK, 'confirm', FOLLOWUP_PREFIX + 'confirm')
 
 
 def now():
@@ -56,9 +58,10 @@ def public_turn(turn):
     if turn is None:
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
+    status = 'failed' if expired else turn.status.removeprefix(FOLLOWUP_PREFIX)
     return {
-        'id': turn.request_id, 'status': 'failed' if expired else turn.status,
-        'transcript': turn.transcript if turn.status in ('confirm', 'evaluated') and not expired else None,
+        'id': turn.request_id, 'status': status,
+        'transcript': turn.transcript if status in ('confirm', 'evaluated') else None,
         'confirmed': turn.confirmed_at is not None, 'hints_used': turn.hint_count,
         'followup': turn.followup,
         'result': {'error_code': 'expired'} if expired else turn.result,
@@ -306,6 +309,7 @@ def submit(uid, aid, rid, data, followup=False):
                         LearningTurn.user_id == uid).subquery())) >= ACTIVE_PER_USER):
                 raise HTTPException(429, '녹음 처리 한도에 도달했어요. 잠시 후 다시 보내 주세요.')
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
+                                status=FOLLOWUP_PREFIX + 'queued' if followup else 'queued',
                                 audio_path=path, hint_count=0 if followup else attempt.hint_count,
                                 expires_at=now() + TURN_LIFETIME)
             session.add(turn)
@@ -353,10 +357,10 @@ def confirm(uid, aid, rid, accept):
         if (accept and turn.confirmed_at) or (not accept and turn.status == 'discarded'):
             return public_turn(turn)
         closed = attempt.followup_skipped_at if turn.followup else attempt.completed_at
-        if closed or turn.status != 'confirm' or turn.expires_at <= now():
+        if closed or turn.status != active_status(turn, 'confirm') or turn.expires_at <= now():
             raise HTTPException(409, '이 녹음은 더 이상 확인할 수 없어요. 다시 녹음해 주세요.')
         if accept:
-            turn.status = 'queued'
+            turn.status = active_status(turn, 'queued')
             turn.confirmed_at = now()
             turn.expires_at = turn.confirmed_at + TURN_LIFETIME
             notify_jobs(session)
@@ -393,9 +397,18 @@ def attempt_limit(model):
     return MAX_TRIES
 
 
+def active_status(row, status):
+    # Released workers select literal statuses. Keep every active follow-up state outside that queue.
+    return FOLLOWUP_PREFIX + status if isinstance(row, LearningTurn) and row.followup else status
+
+
+def worker_statuses(model, status):
+    return (status, FOLLOWUP_PREFIX + status) if model is LearningTurn else (status,)
+
+
 def expire(session, model, clock):
     states = ACTIVE if model is LearningTurn else WORK
-    exhausted = ((model.status == 'processing') & (model.lease_until <= clock)
+    exhausted = (model.status.in_(worker_statuses(model, 'processing')) & (model.lease_until <= clock)
                  & (model.attempts >= attempt_limit(model)))
     for row in session.scalars(select(model).where(
             model.status.in_(states), or_(model.expires_at <= clock, exhausted))
@@ -411,13 +424,15 @@ def claim():
             expire(session, model, clock)
         session.flush()
         for model, kind in queues:
+            queued = model.status.in_(worker_statuses(model, 'queued'))
+            reclaimable = model.status.in_(worker_statuses(model, 'processing')) & (model.lease_until <= clock)
             row = session.scalar(select(model).where(
                 model.expires_at > clock, model.attempts < attempt_limit(model),
-                or_(model.status == 'queued', (model.status == 'processing') & (model.lease_until <= clock)),
+                or_(queued, reclaimable),
             ).order_by(model.created_at).with_for_update(skip_locked=True).limit(1))
             if row is None:
                 continue
-            row.status = 'processing'
+            row.status = active_status(row, 'processing')
             row.attempts += 1
             timeout = min(get_settings().MOCK_EXAM_JOB_TIMEOUT_SECONDS, JOB_SECONDS,
                           (row.expires_at - clock).total_seconds())
@@ -430,7 +445,7 @@ def fenced(session, job):
     model = LearningTurn if job['kind'] == 'learning' else LearningClerkAudio
     row = session.get(model, job['id'], with_for_update=True)
     clock = now()
-    if (row is not None and row.status == 'processing' and row.attempts == job['attempt']
+    if (row is not None and row.status == active_status(row, 'processing') and row.attempts == job['attempt']
             and row.created_at == datetime.fromisoformat(job['created_at'])
             and row.lease_until > clock and row.expires_at > clock):
         return row
@@ -450,7 +465,7 @@ def fail_job(job, exc):
         elif row.attempts >= (MAX_TRIES * 2 if isinstance(row, LearningTurn) and row.confirmed_at else MAX_TRIES):
             failed(session, row, 'processing_failed')
         else:
-            row.status = 'queued'
+            row.status = active_status(row, 'queued')
             row.lease_until = None
 
 
@@ -525,7 +540,7 @@ def process_turn(job):
             release_audio(session, row)
             # A brief drink name has too little context to trust recognizer confidence alone.
             if uncertain or len(transcript.split()) <= 2:
-                row.status = 'confirm'
+                row.status = active_status(row, 'confirm')
                 row.lease_until = None
                 return
     outcome = evaluate(definition, transcript, language)
@@ -540,7 +555,7 @@ def process_turn(job):
         row.lease_until = None
         if outcome.outcome == 'uncertain':
             if row.confirmed_at is None:
-                row.status = 'confirm'
+                row.status = active_status(row, 'confirm')
             else:
                 failed(session, row, 'uncertain')
             return

@@ -45,7 +45,14 @@ function LearningScreen({ attemptId, onNavigate }) {
   const followupOpen = data?.followup?.state === 'open';
   const awaitingResult = turn?.result?.outcome === 'achieved' && (screen === 'lesson' || followupOpen);
 
+  function requireFollowup(value) {
+    if (followupOpen && !value.followup) {
+      throw new Error('선택 연습을 연결하고 있어요. 잠시 후 다시 시도해 주세요.');
+    }
+  }
+
   function update(attempt) {
+    requireFollowup(attempt);
     setPollError('');
     setData(attempt);
     setTurn(attempt.completed ? attempt.followup?.turn : attempt.turn);
@@ -78,6 +85,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     async function poll() {
       try {
         const next = awaitingResult ? turn : await learningApi(signal, `/learning/turns/${turn.id}`);
+        requireFollowup(next);
         if (next.result?.outcome === 'achieved') {
           const attempt = await learningApi(signal, attemptPath);
           if (!signal.aborted) update(attempt);
@@ -93,7 +101,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     }
     timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 700);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [turn?.id, turn?.status, awaitingResult, attemptPath]);
+  }, [turn?.id, turn?.status, awaitingResult, attemptPath, followupOpen]);
 
   async function run(action) {
     const signal = scope.current.signal;
@@ -203,6 +211,7 @@ function LearningScreen({ attemptId, onNavigate }) {
         const path = `${attemptPath}/turns/${clip.id}${followupOpen ? '?followup=true' : ''}`;
         const next = await learningApi(signal, path, { method: 'PUT', body: clip.blob }, 30000);
         if (!signal.aborted) {
+          requireFollowup(next);
           setPollError('');
           setClip(null);
           setTurn(next);
@@ -212,8 +221,8 @@ function LearningScreen({ attemptId, onNavigate }) {
         if (err.status === 409 && !signal.aborted) {
           const updated = await learningApi(signal, attemptPath);
           if (!signal.aborted) {
-            setClip(null);
             update(updated);
+            setClip(null);
           }
         }
         if (err.name === 'TimeoutError') throw new Error('응답이 늦어지고 있어요. 같은 녹음을 다시 보내 접수 상태를 확인해 주세요.');
@@ -226,6 +235,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     return run(async signal => {
       const next = await learningApi(signal, `${attemptPath}/turns/${turn.id}/confirmation`, json('PUT', { accept }));
       if (!signal.aborted) {
+        requireFollowup(next);
         setPollError('');
         setTurn(next);
       }

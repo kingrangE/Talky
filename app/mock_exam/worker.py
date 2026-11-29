@@ -32,7 +32,7 @@ def _idle_timeout() -> float:
             select(ConversationTurn.id).where(ConversationTurn.status.in_(("queued", "processing"))).exists(),
             select(MockExamResponse.id).where(MockExamResponse.status.in_(("queued", "processing"))).exists(),
             select(MockExamReport.id).where(MockExamReport.status.in_(("queued", "scoring"))).exists(),
-            select(LearningTurn.id).where(LearningTurn.status.in_(learning.WORK)).exists(),
+            select(LearningTurn.id).where(LearningTurn.status.in_(learning.TURN_WORK)).exists(),
             select(LearningClerkAudio.id).where(LearningClerkAudio.status.in_(learning.WORK)).exists(),
         )))
     return 0.5 if pending else min(2.0, get_settings().CONVERSATION_QUEUE_WAIT_SECONDS / 2)

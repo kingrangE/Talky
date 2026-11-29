@@ -790,3 +790,31 @@ for (const result of ['assisted', 'independent']) {
     } finally { history.replaceState({}, '', '/'); }
   });
 }
+
+test('the follow-up keeps polling when a rolled-back API serves an older receipt', async t => {
+  history.replaceState({}, '', '/?learning=1&lesson=dessert-fixture');
+  const attempt = { ...cafeView, id: 'dessert-fixture', lesson_id: 'dessert-check', completed: true,
+    success: '원하는 디저트를 주문했어요!', stage_completion: { attempt_id: 'dessert-fixture', result: 'independent' },
+    followup: { state: 'open', line: 'For here or to go?', turn: { id: 'turn', status: 'queued', followup: true } } };
+  let polls = 0;
+  globalThis.fetch = async url => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/attempts/dessert-fixture') return response(attempt);
+    if (url === '/api/learning/turns/turn') return response(++polls === 1
+      ? { id: 'turn', status: 'followup_confirm' }
+      : { id: 'turn', status: 'confirm', followup: true, transcript: 'I will eat it here.' });
+    return response({}, 404);
+  };
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await React.act(async () => root.render(React.createElement(App)));
+    await React.act(async () => t.mock.timers.tick(700));
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /선택 연습을 연결/);
+    assert.equal(cafeButton('말하기').disabled, true);
+    await React.act(async () => t.mock.timers.tick(1000));
+    assert.equal(polls, 2);
+    assert.equal(document.querySelector('.learning [role=alert]'), null);
+    assert.ok(cafeButton('전사 확인'));
+  } finally { history.replaceState({}, '', '/'); }
+});

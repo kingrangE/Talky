@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from langsmith import get_tracing_context
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app import conversation, learning, learning_evaluation
 from app.agents.nodes import stt
@@ -584,6 +584,76 @@ def test_direct_attempt_url_checks_lessons_not_yet_available(cafe):
     assert owner.put(path + '/hints/1').status_code == 409
     assert owner.put(receipt(path), content=WAV).status_code == 409
     assert owner.put(f'/api/learning/starts/{rid}', json={'lesson': CHECK}).status_code == 409
+
+
+def test_followup_lifecycle_stays_outside_the_previous_worker_queue(cafe, monkeypatch):
+    owner, _, scope, _ = cafe
+    old = legacy_attempt(owner, scope)
+    with scope() as session:
+        session.get(LearningAttempt, UUID(old.rsplit('/', 1)[1])).completed_at = learning.now()
+    advance(owner, monkeypatch, 'shop', 'What does this hat cost?')
+    advance(owner, monkeypatch, 'directions', 'Where is the library?')
+    path = advance(owner, monkeypatch, CHECK, 'Lemon cake, please.')
+    award = owner.get(path).json()['stage_completion']
+
+    def assert_legacy_ignores(rid):
+        clock = learning.now()
+        with scope() as session:
+            # 872048e claim and expiry predicates share these exact status literals.
+            assert not session.scalar(select(LearningTurn.id).where(
+                LearningTurn.request_id == rid,
+                or_(LearningTurn.status == 'queued',
+                    (LearningTurn.status == 'processing') & (LearningTurn.lease_until <= clock),
+                    LearningTurn.status.in_(('queued', 'processing', 'confirm')) & (LearningTurn.expires_at <= clock)),
+            ))
+
+    def upload():
+        url = receipt(path)
+        result = owner.put(url + '?followup=true', content=WAV).json()
+        assert (result['status'], result['followup']) == ('queued', True)
+        return url, UUID(result['id'])
+
+    spoken(monkeypatch, 'choose_serving', 'I will eat it here.', uncertain=True)
+    url, rid = upload()
+    assert_legacy_ignores(rid)
+    assert worker._idle_timeout() == 0.5
+    first = process('learning')
+    assert owner.get(f'/api/learning/turns/{rid}').json()['status'] == 'confirm'
+    assert owner.put(url + '/confirmation', json={'accept': True}).json()['status'] == 'queued'
+    assert_legacy_ignores(rid)
+
+    leased = learning.claim()
+    assert leased['id'] == first['id'] and leased['attempt'] == 2
+    assert owner.get(path).json()['followup']['turn']['status'] == 'processing'
+    learning.fail_job(leased, TimeoutError('fixture retry'))
+    assert_legacy_ignores(rid)
+    leased = learning.claim()
+    with scope() as session:
+        session.get(LearningTurn, leased['id']).lease_until = learning.now() - timedelta(seconds=1)
+    assert_legacy_ignores(rid)
+    recovered = learning.claim()
+    assert recovered['id'] == leased['id'] and recovered['attempt'] == leased['attempt'] + 1
+    learning.fail_job(leased, TimeoutError('stale worker'))
+    worker._process_job(recovered)
+    detail = owner.get(path).json()
+    assert detail['followup']['state'] == 'answered'
+    assert detail['followup']['turn']['result']['action_id'] == 'choose_serving'
+    assert detail['stage_completion'] == award
+
+    review = advance(owner, monkeypatch, CHECK, 'Lemon cake, please.')
+    spoken(monkeypatch, 'choose_serving', 'I will eat it here.', uncertain=True)
+    expired = receipt(review)
+    assert owner.put(expired + '?followup=true', content=WAV).status_code == 200
+    process('learning')
+    expired_rid = UUID(expired.rsplit('/', 1)[1])
+    with scope() as session:
+        session.scalar(select(LearningTurn).where(LearningTurn.request_id == expired_rid)).expires_at = learning.now()
+    assert_legacy_ignores(expired_rid)
+    assert owner.get(f'/api/learning/turns/{expired_rid}').json()['status'] == 'failed'
+    assert learning.claim() is None
+    result = owner.get(review).json()['followup']['turn']
+    assert (result['status'], result['result']) == ('failed', {'error_code': 'expired'})
+    assert owner.get(review).json()['stage_completion'] == award
 
 
 def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):
