@@ -51,12 +51,17 @@ class LearningAttempt(Base):
     __table_args__ = (UniqueConstraint('user_id', 'request_id'),
                       Index('ix_learning_attempts_user_lesson', 'user_id', 'lesson', 'created_at'),
                       Index('uq_learning_stage_two_open', 'user_id', unique=True,
-                            postgresql_where=text("lesson = 'cafe-stage-two' AND completed_at IS NULL")))
+                            postgresql_where=text("lesson = 'cafe-stage-two' AND completed_at IS NULL")),
+                      Index('ix_learning_attempts_review_card_id', 'review_card_id',
+                            postgresql_where=text('review_card_id IS NOT NULL')),
+                      Index('uq_learning_card_review_open', 'review_card_id', unique=True,
+                            postgresql_where=text('completed_at IS NULL AND review_card_id IS NOT NULL')))
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     lesson: Mapped[str] = mapped_column(String(32))
+    review_card_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('learning_cards.id', ondelete='CASCADE'))
     definition: Mapped[dict] = mapped_column(JSONB)
     hint_count: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -93,6 +98,15 @@ class LearningCardSave(Base):
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     source_digest: Mapped[str] = mapped_column(String(64))
     card_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+
+
+class LearningReviewStats(Base):
+    __tablename__ = 'learning_review_stats'
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    library_visits: Mapped[int] = mapped_column(server_default=text('0'))
+    starts: Mapped[int] = mapped_column(server_default=text('0'))
+    independent_successes: Mapped[int] = mapped_column(server_default=text('0'))
 
 
 class LearningStart(Base):

@@ -30,6 +30,9 @@ def main():
             cursor.execute("SELECT to_regclass('public.learning_card_saves')")
             if cursor.fetchone()[0] is not None:
                 cursor.execute(sql.SQL('REVOKE UPDATE, DELETE ON public.learning_card_saves FROM {}').format(sql.Identifier(name)))
+            cursor.execute("SELECT to_regclass('public.learning_review_stats')")
+            if cursor.fetchone()[0] is not None:
+                cursor.execute(sql.SQL('REVOKE DELETE ON public.learning_review_stats FROM {}').format(sql.Identifier(name)))
             cursor.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(name)))
         connection.commit()
     finally:

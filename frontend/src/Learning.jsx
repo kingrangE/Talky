@@ -29,11 +29,12 @@ function learningApi(signal, path, options = {}, timeout = 8000) {
   return withDeadline(signal, timeout, requestSignal => api(path, { ...options, signal: requestSignal }));
 }
 
-export default function Learning({ attemptId, onNavigate, onCards }) {
-  return <LearningScreen key={attemptId || 'home'} attemptId={attemptId} onNavigate={onNavigate} onCards={onCards}/>;
+export default function Learning({ attemptId, onNavigate, onCards, reviewCardId }) {
+  return <LearningScreen key={attemptId || 'home'} attemptId={attemptId} onNavigate={onNavigate}
+    onCards={onCards} reviewCardId={reviewCardId}/>;
 }
 
-function LearningScreen({ attemptId, onNavigate, onCards }) {
+function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   const [data, setData] = useState(null);
   const [turn, setTurn] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -50,6 +51,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
   const startKey = useRef(null);
   const cardRead = useRef(0);
   const attemptPath = `/learning/attempts/${encodeURIComponent(attemptId)}`;
+  const review = Boolean(reviewCardId);
   const screen = !attemptId ? 'home' : data?.completed ? 'result' : 'lesson';
   const followupOpen = data?.followup?.state === 'open';
   const catalogAttempt = Boolean(data?.lesson_id && (data.lesson_id !== 'cafe' || data.version > 1));
@@ -80,14 +82,29 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
     setTurn(attempt.completed ? attempt.followup?.turn : attempt.turn);
   }
 
+  function unavailable(err) {
+    if (!review || err.status !== 404) return false;
+    scope.current.abort();
+    capture.current?.cancel();
+    capture.current = null;
+    skipPlayback();
+    setData(null);
+    setTurn(null);
+    setClip(null);
+    setError('이 말하기 복습을 열 수 없어요. 카드로 돌아가 확인해 주세요.');
+    return true;
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
     void learningApi(controller.signal, attemptId ? attemptPath : '/learning').then(value => {
       if (controller.signal.aborted) return;
-      if (attemptId) update(value);
+      if ((value.review_card_id ?? null) !== (reviewCardId ?? null)) {
+        setError('이 활동을 열 수 없어요.');
+      } else if (attemptId) update(value);
       else setData(value);
-    }, err => { if (!controller.signal.aborted) setError(err.message); });
+    }, err => { if (!controller.signal.aborted && !unavailable(err)) setError(err.message); });
     return () => {
       controller.abort();
       capture.current?.cancel();
@@ -95,7 +112,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
       playback.current?.();
       playback.current = null;
     };
-  }, [attemptId]);
+  }, [attemptId, reviewCardId]);
 
   useEffect(() => { heading.current?.focus(); }, [screen, data?.title]);
 
@@ -116,7 +133,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
           setTurn(next);
         }
       } catch (err) {
-        if (!signal.aborted) setPollError(err.message);
+        if (!signal.aborted && !unavailable(err)) setPollError(err.message);
       } finally {
         if (!signal.aborted) timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 1000);
       }
@@ -139,7 +156,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
           if (!signal.aborted) setPollError(refreshError.message);
         }
       }
-      if (!signal.aborted) setError(err.message);
+      if (!signal.aborted && !unavailable(err)) setError(err.message);
     }
     finally { if (!signal.aborted) setBusy(false); }
   }
@@ -323,13 +340,13 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
             attempt.card_sources.find(item => item.kind === source.kind && item.id === source.id) ?? source),
         } : value);
       }
-    }, () => {});
+    }, err => { if (!signal.aborted) unavailable(err); });
   }
   useEffect(() => {
     if (!attemptId) return;
     window.addEventListener('focus', syncCardSources);
     return () => window.removeEventListener('focus', syncCardSources);
-  }, [attemptId]);
+  }, [attemptId, reviewCardId]);
   const displayedHints = (examplesOnly = false) => (data.hints ?? []).map((item, index) => {
     const source = data.card_sources?.find(card => card.kind === 'example' && card.hint_index === index);
     if (examplesOnly && !source) return null;
@@ -384,11 +401,13 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
     </div>
   </article>;
 
-  return <section className="learning">
+  return <section className={review ? 'learning learn-review' : 'learning'}>
     <div>
       <nav className="learn-menu" aria-label="회화 학습 메뉴">
-        {attemptId && <button className="learn-back" onClick={() => onNavigate(null)}>‹ 회화 학습</button>}
-        <button className="learn-secondary" onClick={onCards}>내 표현 카드</button>
+        {attemptId && <button className="learn-back" onClick={() => onNavigate(null)}>
+          {review ? '‹ 카드로 돌아가기' : '‹ 회화 학습'}
+        </button>}
+        {!review && <button className="learn-secondary" onClick={onCards}>내 표현 카드</button>}
       </nav>
       <h1 className="learn-title" ref={heading} tabIndex={-1}>{title}</h1>
       {screen === "home" && data && <>
@@ -434,7 +453,8 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
             <details className="learn-hint">
               <summary>녹음 및 데이터 처리 안내</summary>
               <p>보낸 녹음을 전사하고 평가해요. 원본은 암호화해 저장하고 전사가 끝나거나 작업이 최종 실패 또는 만료되면 삭제 대기열에 넣어요.</p>
-              <p>거절한 전사와 확인 시간이 지난 전사, 작업이 최종 실패한 전사는 지워요. 유효한 전사와 피드백, 평가 근거와 완료 기록은 계정에 남아요.</p>
+              {review ? <p>전사는 답을 확인하는 데 사용한 뒤 지워요. 카드를 삭제하면 말하기 복습 기록도 삭제돼요.</p> :
+                <p>거절한 전사와 확인 시간이 지난 전사, 작업이 최종 실패한 전사는 지워요. 유효한 전사와 피드백, 평가 근거와 완료 기록은 계정에 남아요.</p>}
               {data.processing_providers &&
                 <p>현재 음성 인식에는 {data.processing_providers.stt}, 평가가 필요한 경우에는 {data.processing_providers.evaluation}을 사용해요.</p>}
             </details>
@@ -457,7 +477,7 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
           <p lang="en">{data.turn.result.suggested_expression}</p>
           {feedbackCard && <SaveExpression key={feedbackCard.id} attemptId={attemptId} source={feedbackCard} onSaved={syncCardSources}/>}
         </div>}
-        {displayedHints(true)}
+        {displayedHints(!review)}
         {data.followup && <section className="learn-followup" aria-labelledby="learn-followup-title">
           <h2 id="learn-followup-title">선택 연습</h2>
           {followupOpen && <>
@@ -471,8 +491,8 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
           {data.followup.state === "answered" && <p>선택 연습 완료 · {data.followup.turn.result.guidance}</p>}
         </section>}
         <div className="learn-actions">
-          <button className="learn-action" onClick={() => onNavigate(null)}>학습 홈</button>
-          {!data.variant && <button className="learn-secondary" disabled={busy}
+          <button className="learn-action" onClick={() => onNavigate(null)}>{review ? '카드로 돌아가기' : '학습 홈'}</button>
+          {!review && !data.variant && <button className="learn-secondary" disabled={busy}
             onClick={() => start(data.lesson_id)}>다시 도전하기</button>}
         </div>
       </article>}
@@ -481,13 +501,13 @@ function LearningScreen({ attemptId, onNavigate, onCards }) {
       {(error || pollError) && <p className="learn-error" role="alert">{error || pollError}</p>}
       {!data && error && <button className="learn-secondary" onClick={() => window.location.reload()}>다시 불러오기</button>}
     </div>
-    <aside className="learn-card learn-route" aria-labelledby="learning-route">
+    {!review && <aside className="learn-card learn-route" aria-labelledby="learning-route">
       <h2 id="learning-route">학습 여정</h2>
       <ol>{steps.map((step, index) => <li key={step} aria-current={index === (offer || data?.variant ? 1 : 0) ? "step" : undefined}>
         <span aria-hidden="true">{index + 1}</span>
         <div><strong>{step}</strong><small>{index === 1 && (offer || data?.variant) ? '첫 카페 수업' : index ? '준비 중' : stage ? '✓ 1단계 완료' : '1단계 연습'}</small></div>
       </li>)}</ol>
-    </aside>
+    </aside>}
   </section>;
 }
 

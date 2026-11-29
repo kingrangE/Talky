@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.models import LearningAttempt, LearningCard, LearningCardSave, LearningTurn
 from app.db.postgres import session_scope
 from app.learning_lesson import CHECK, LESSONS
+from app.learning_review import variant
 
 CARD_LOCK = 74201983
 HANGUL = re.compile(r'[가-힣]')
@@ -148,13 +149,21 @@ def source_for(session, uid, aid, kind, source_id):
                     'title': attempt.definition.get('title', LESSONS['cafe']['title'])}
 
 
-def public(card):
+def public(card, review_open):
     return {'id': card.id, 'expression': card.expression, **card.notes,
-            'source': card.source, 'created_at': card.created_at}
+            'source': card.source, 'created_at': card.created_at, 'review_available': review_open or variant(card) is not None}
 
 
 def owned(uid):
     return select(LearningCard).where(LearningCard.user_id == uid)
+
+
+def card_views(uid):
+    review_open = select(LearningAttempt.id).where(
+        LearningAttempt.user_id == LearningCard.user_id, LearningAttempt.review_card_id == LearningCard.id,
+        LearningAttempt.completed_at.is_(None),
+    ).exists()
+    return owned(uid).add_columns(review_open)
 
 
 def lock_cards(session, uid):
@@ -170,32 +179,32 @@ def save(uid, aid, kind, source_id, request_id):
         if previous is not None:
             if previous.source_digest != digest:
                 raise HTTPException(409, '이 저장 요청은 이미 다른 표현에 사용됐어요.')
-            card = session.scalar(owned(uid).where(LearningCard.id == previous.card_id))
-            if card is None:
+            view = session.execute(card_views(uid).where(LearningCard.id == previous.card_id)).one_or_none()
+            if view is None:
                 raise HTTPException(410, '이 요청으로 저장한 카드는 이미 삭제됐어요. 새로 저장할 수 있어요.')
-            return public(card)
+            return public(*view)
         item, source = source_for(session, uid, aid, kind, source_id)
         key = key_for(item['expression'])
         statement = insert(LearningCard).values(user_id=uid, expression_key=key, expression=item['expression'],
                                                 notes=item['notes'], source=source)
         session.execute(statement.on_conflict_do_nothing(index_elements=['user_id', 'expression_key']))
-        card = session.scalar(owned(uid).where(LearningCard.expression_key == key))
+        card, review_open = session.execute(card_views(uid).where(LearningCard.expression_key == key)).one()
         session.add(LearningCardSave(user_id=uid, request_id=request_id, source_digest=digest, card_id=card.id))
-        return public(card)
+        return public(card, review_open)
 
 
 def list_cards(uid):
     with session_scope() as session:
-        return [public(card) for card in session.scalars(owned(uid).order_by(LearningCard.created_at.desc(),
-                                                                            LearningCard.id.desc()))]
+        views = card_views(uid).order_by(LearningCard.created_at.desc(), LearningCard.id.desc())
+        return [public(*view) for view in session.execute(views)]
 
 
 def detail(uid, cid):
     with session_scope() as session:
-        card = session.scalar(owned(uid).where(LearningCard.id == cid))
-        if card is None:
+        view = session.execute(card_views(uid).where(LearningCard.id == cid)).one_or_none()
+        if view is None:
             raise missing()
-        return public(card)
+        return public(*view)
 
 
 def remove(uid, cid):

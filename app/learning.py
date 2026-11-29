@@ -10,13 +10,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import learning_stage_two as stage_two
-from app import learning_cards
+from app import learning_cards, learning_review
 from app.audio import neural2
 from app.audio.validation import validate_audio
 from app.conversation import _discard
 from app.db.job_notifications import notify_jobs
-from app.db.models import (LearningAttempt, LearningClerkAudio, LearningRecommendation, LearningStart, LearningTurn,
-                           PendingAudioDeletion)
+from app.db.models import (LearningAttempt, LearningCard, LearningClerkAudio, LearningRecommendation, LearningStart,
+                           LearningTurn, PendingAudioDeletion)
 from app.db.postgres import session_scope
 from app.learning_lesson import CHECK, LESSONS
 from app.mock_exam.privacy import audio_store
@@ -32,7 +32,7 @@ START_LOCK = 74201982
 MAX_TRIES = 3
 WORK = ('queued', 'processing')
 CATALOG_QUEUE_PREFIX = 'catalog_v1_'
-TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, stage_two.QUEUE_PREFIX)
+TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, stage_two.QUEUE_PREFIX, learning_review.QUEUE_PREFIX)
 TURN_WORK = tuple(prefix + status for prefix in TURN_PREFIXES for status in WORK)
 ACTIVE = (*TURN_WORK, *(prefix + 'confirm' for prefix in TURN_PREFIXES))
 
@@ -50,7 +50,8 @@ def owned(session, uid, aid, *, lock=False):
     row = session.scalar(query.with_for_update() if lock else query)
     if row is None:
         raise missing()
-    require_available(session, uid, row.lesson)
+    if row.lesson != learning_review.LESSON or row.review_card_id is None:
+        require_available(session, uid, row.lesson)
     return row
 
 
@@ -63,7 +64,8 @@ def public_turn(turn, attempt):
     if turn is None:
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
-    status = 'failed' if expired else turn.status.removeprefix(CATALOG_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX)
+    status = 'failed' if expired else turn.status.removeprefix(
+        CATALOG_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX).removeprefix(learning_review.QUEUE_PREFIX)
     result = {'error_code': 'expired'} if expired else turn.result
     if result and 'guidance' in result:
         result = {key: value for key, value in result.items() if key != 'expression_notes'}
@@ -161,14 +163,16 @@ def public_attempt(session, attempt, *, include_offer=False):
     recording_timer = max(0.5, min(MAX_RECORD_SECONDS, settings.MAX_AUDIO_SECONDS) - 1)
     stt = {'whisper': 'Whisper', 'google_chirp3': 'Google Cloud Speech-to-Text (Chirp 3)'}
     evaluation = {'ollama': '운영자가 지정한 Ollama 서버', 'openai': 'OpenAI', 'nvidia': 'NVIDIA'}
-    stage = stage_completion(session, attempt.user_id)
+    review = attempt.review_card_id is not None
+    stage = None if review else stage_completion(session, attempt.user_id)
     hints = prompt.get('hints', [])
     progress = attempt.stage_two_progress
     return {'id': attempt.id, 'lesson_id': attempt.lesson, 'completed': completed, **scene(definition),
             'goal': prompt['goal'] if question else scene(definition)['goal'],
             'line': prompt.get('line'), 'version': definition['version'],
             'hints': hints[:attempt.hint_count], 'hint_labels': [hint['label'] for hint in hints],
-            'card_sources': learning_cards.visible_sources(session, attempt, hints, last),
+            'card_sources': [] if review else learning_cards.visible_sources(session, attempt, hints, last),
+            **({'review_card_id': attempt.review_card_id} if review else {}),
             'question_id': question, 'variant': definition.get('variant'),
             'completed_actions': [stage_two.ACTION_LABELS[action] for action in progress['actions']] if progress else [],
             'followup': followup, 'completion': (
@@ -379,6 +383,38 @@ def start(uid, rid, lesson, variant=None):
         return public_attempt(session, attempt, include_offer=True)
 
 
+def start_card_review(uid, cid, rid):
+    with session_scope() as session:
+        lock_account(session, uid)
+        learning_cards.lock_cards(session, uid)
+        card = session.scalar(learning_cards.owned(uid).where(LearningCard.id == cid))
+        if card is None:
+            raise learning_cards.missing()
+        replay = session.get(LearningStart, (uid, rid))
+        attempt = (session.get(LearningAttempt, replay.attempt_id) if replay else
+                   session.scalar(select(LearningAttempt).where(
+                       LearningAttempt.user_id == uid, LearningAttempt.request_id == rid)))
+        if attempt is not None and attempt.review_card_id != cid:
+            raise HTTPException(409, '이미 다른 활동에 사용한 요청이에요.')
+        if attempt is None:
+            attempt = session.scalar(select(LearningAttempt).where(
+                LearningAttempt.user_id == uid, LearningAttempt.review_card_id == cid,
+                LearningAttempt.completed_at.is_(None)).with_for_update())
+            if attempt is None:
+                variant = learning_review.variant(card)
+                if variant is None:
+                    raise HTTPException(409, '이 카드에는 말하기 상황이 아직 없어요.')
+                attempt = LearningAttempt(user_id=uid, request_id=rid, lesson=learning_review.LESSON,
+                                          review_card_id=cid, definition=learning_review.definition(variant))
+                session.add(attempt)
+                session.flush()
+                learning_review.count(session, uid, 'starts')
+            else:
+                session.add(LearningStart(user_id=uid, request_id=rid, attempt_id=attempt.id))
+        enqueue_speech(session, attempt.definition)
+        return public_attempt(session, attempt)
+
+
 def detail(uid, aid):
     with session_scope() as session:
         lock_account(session, uid)
@@ -460,6 +496,8 @@ def submit(uid, aid, rid, data, followup=False, question=None):
             queued = CATALOG_QUEUE_PREFIX + 'queued' if followup or 'lesson_id' in attempt.definition else 'queued'
             if question:
                 queued = stage_two.QUEUE_PREFIX + 'queued'
+            if attempt.review_card_id is not None:
+                queued = learning_review.QUEUE_PREFIX + 'queued'
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
                                 status=queued, question_id=question,
                                 audio_path=path, hint_count=0 if followup else attempt.hint_count,
@@ -483,10 +521,12 @@ def replay(row, attempt, digest, followup, question):
 
 def status(uid, rid):
     with session_scope() as session:
-        turn = turn_for(session, uid, rid)
-        if turn is None:
+        receipt = session.execute(select(LearningTurn, LearningAttempt).join(
+            LearningAttempt, LearningTurn.attempt_id == LearningAttempt.id).where(
+            LearningTurn.user_id == uid, LearningTurn.request_id == rid)).one_or_none()
+        if receipt is None:
             raise missing()
-        return public_turn(turn, session.get(LearningAttempt, turn.attempt_id))
+        return public_turn(*receipt)
 
 
 def release_audio(session, turn):
@@ -506,7 +546,7 @@ def confirm(uid, aid, rid, accept):
         turn = turn_for(session, uid, rid, lock=True)
         if turn is None or turn.attempt_id != aid:
             raise missing()
-        if (accept and turn.confirmed_at) or (not accept and turn.status == 'discarded'):
+        if (accept and turn.confirmed_at) or (not accept and turn.status == terminal_status(turn, 'discarded')):
             return public_turn(turn, attempt)
         require_question(attempt, turn.question_id)
         closed = attempt.followup_skipped_at if turn.followup else attempt.completed_at
@@ -518,7 +558,7 @@ def confirm(uid, aid, rid, accept):
             turn.expires_at = turn.confirmed_at + TURN_LIFETIME
             notify_jobs(session)
         else:
-            turn.status = 'discarded'
+            turn.status = terminal_status(turn, 'discarded')
             discard_recording(session, turn)
         return public_turn(turn, attempt)
 
@@ -538,7 +578,7 @@ def skip_followup(uid, aid):
 
 
 def failed(session, row, code):
-    row.status = 'failed'
+    row.status = terminal_status(row, 'failed')
     row.lease_until = None
     if isinstance(row, LearningTurn):
         discard_recording(session, row)
@@ -555,6 +595,10 @@ def attempt_limit(model):
 def active_status(row, status):
     # The stored lane stays with the job through confirmation, retries and lease recovery.
     return next(prefix for prefix in reversed(TURN_PREFIXES) if row.status.startswith(prefix)) + status
+
+
+def terminal_status(row, status):
+    return learning_review.QUEUE_PREFIX + status if row.status.startswith(learning_review.QUEUE_PREFIX) else status
 
 
 def worker_statuses(model, status):
@@ -663,7 +707,7 @@ def process_clerk(job):
 def process_turn(job):
     from app.agents.nodes.stt import transcribe_conversation
     from app.errors import UserFacingError
-    from app.learning_evaluation import evaluate, evaluate_cafe
+    from app.learning_evaluation import evaluate, evaluate_cafe, evaluate_review
     from app.runtime import require_budget
 
     with session_scope() as session:
@@ -675,6 +719,7 @@ def process_turn(job):
         if attempt is None:
             return
         uid = attempt.user_id
+        review = attempt.review_card_id is not None
         question = row.question_id
         if question and current_question(attempt) != question:
             failed(session, row, 'question_changed')
@@ -702,10 +747,10 @@ def process_turn(job):
                 row.status = active_status(row, 'confirm')
                 row.lease_until = None
                 return
-    outcome = (evaluate_cafe if question else evaluate)(definition, transcript, language)
+    outcome = (evaluate_review if review else evaluate_cafe if question else evaluate)(definition, transcript, language)
     require_budget(0)
     with session_scope() as session:
-        if question or (not followup and outcome.outcome == 'achieved'):
+        if not review and (question or (not followup and outcome.outcome == 'achieved')):
             lock_account(session, uid)
         attempt = session.get(LearningAttempt, attempt_id, with_for_update=True)
         row = fenced(session, job)
@@ -721,8 +766,12 @@ def process_turn(job):
             else:
                 failed(session, row, 'uncertain')
             return
-        row.result = outcome.model_dump()
-        row.status = 'evaluated'
+        row.result = ({'outcome': outcome.outcome, 'action_id': outcome.action_id,
+                       'guidance': definition['success'] if outcome.outcome == 'achieved' else definition['goal']}
+                      if review else outcome.model_dump())
+        row.status = terminal_status(row, 'evaluated')
+        if review:
+            discard_recording(session, row)
         if question and outcome.actions:
             saved = attempt.stage_two_progress
             actions = list(dict.fromkeys([*saved['actions'], *outcome.actions]))
@@ -738,3 +787,5 @@ def process_turn(job):
         elif not question and outcome.outcome == 'achieved' and not followup and attempt.completed_at is None:
             row.result = {**row.result, 'completion': completion_result(row)}
             attempt.completed_at = session.scalar(select(func.clock_timestamp()))
+            if review and not row.hint_count:
+                learning_review.count(session, uid, 'independent_successes')

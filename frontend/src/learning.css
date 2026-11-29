@@ -72,6 +72,7 @@
 .learning .learn-menu .learn-back { margin-bottom: 0; }
 .learning .learn-card-save { margin-top: 8px; }
 .learning.learn-library { display: block; max-width: 660px; }
+.learning.learn-review { grid-template-columns: minmax(0, 1fr); max-width: 660px; }
 .learning .learn-library h2 { overflow-wrap: anywhere; }
 .learning .learn-card-list { list-style: none; padding-left: clamp(14px, 2.5vw, 25px); }
 .learning .learn-card-list li + li { margin-top: 9px; }
