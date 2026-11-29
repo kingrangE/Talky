@@ -1034,3 +1034,70 @@ test('card library handles load retry and a stale read during an already deleted
     assert.match(document.querySelector('.learn-library [role=status]').textContent, /아직 저장한 표현 카드가 없어요/);
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('card review recovers a lost start, hides the source, and returns to the surviving card or shelf', async () => {
+  history.replaceState({}, '', '/?learning=1&cards=1');
+  const original = 'Can I get an iced latte?';
+  const example = 'A cup of hot tea, please.';
+  const card = { id: 'card-1', expression: original, source: { title: '카페', kind: 'example' }, review_available: true };
+  const other = { ...card, id: 'card-2', expression: 'Could I have a latte?', review_available: false };
+  const review = { ...cafeView, id: 'review-1', lesson_id: 'card-review', review_card_id: card.id,
+    title: '표현 카드 말하기 복습', goal: '따뜻한 차 한 잔을 주문해 보세요.', hint_labels: ['예문'], hints: [] };
+  const requests = [];
+  const path = '/api/learning/attempts/review-1';
+  let deleted = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/cards') return response(deleted ? [other] : [card, other]);
+    if (url.startsWith('/api/learning/cards/card-1/reviews/')) {
+      requests.push(url);
+      return requests.length === 1 ? response({ detail: '응답을 놓쳤어요.' }, 503) : response(review);
+    }
+    if (url === path + '/hints/1' && options.method === 'PUT') {
+      review.hints = [{ label: '예문', lang: 'en', text: example }];
+      return response(review);
+    }
+    if (url === path) return deleted ? response({ detail: '삭제됐어요.' }, 404) : response(review);
+    return response({}, 404);
+  };
+  const render = () => React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  const click = name => React.act(async () => { cafeButton(name).click(); await tick(); });
+  const select = expression => React.act(async () => {
+    [...document.querySelectorAll('.learn-card-list button')].find(button => button.textContent.includes(expression)).click();
+  });
+  try {
+    await render();
+    await select(other.expression);
+    assert.equal(cafeButton('상황 보고 말해보기'), undefined);
+    await click('‹ 카드 목록');
+    await select(original);
+    await click('상황 보고 말해보기');
+    assert.match(document.querySelector('[role=alert]').textContent, /응답을 놓쳤어요/);
+    await React.act(async () => root.render(null));
+    await render();
+    await click('상황 보고 말해보기');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0], requests[1]);
+    const scene = () => document.querySelector('.learn-review');
+    assert.match(scene().textContent, /따뜻한 차/);
+    assert.ok(!scene().textContent.includes(original) && !scene().textContent.includes(example));
+    assert.ok(!scene().textContent.includes('학습 여정'));
+    await click('예문 힌트 열기');
+    assert.ok(scene().textContent.includes(example));
+    await React.act(async () => root.render(null));
+    await render();
+    assert.ok(scene().textContent.includes(example));
+    await click('‹ 카드로 돌아가기');
+    assert.equal(document.querySelector('.learn-library h2').textContent, original);
+    await click('상황 보고 말해보기');
+    assert.notEqual(requests[2], requests[1]);
+    deleted = true;
+    await React.act(async () => { window.dispatchEvent(new Event('focus')); await tick(); });
+    assert.equal(cafeButton('말하기'), undefined);
+    assert.match(scene().querySelector('[role=alert]').textContent, /카드로 돌아가/);
+    await click('‹ 카드로 돌아가기');
+    assert.equal(document.querySelector('.learn-card-list button').textContent, other.expression);
+    assert.equal(new URLSearchParams(location.search).get('card'), null);
+  } finally { history.replaceState({}, '', '/'); }
+});

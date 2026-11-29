@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.models import LearningAttempt, LearningCard, LearningCardSave, LearningTurn
 from app.db.postgres import session_scope
 from app.learning_lesson import CHECK, LESSONS
+from app.learning_review import variant
 
 CARD_LOCK = 74201983
 HANGUL = re.compile(r'[가-힣]')
@@ -150,7 +151,7 @@ def source_for(session, uid, aid, kind, source_id):
 
 def public(card):
     return {'id': card.id, 'expression': card.expression, **card.notes,
-            'source': card.source, 'created_at': card.created_at}
+            'source': card.source, 'created_at': card.created_at, 'review_available': variant(card) is not None}
 
 
 def owned(uid):

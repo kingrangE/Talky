@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Re
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from app import learning, learning_cards
+from app import learning, learning_cards, learning_review
 from app.api import user_id
 from app.learning_stage_two import Variant
 
@@ -43,6 +43,16 @@ def list_cards(uid: str = Depends(user_id)):
 @router.post('/cards')
 def save_card(body: CardSource, request_id: UUID = Header(alias='Idempotency-Key'), uid: str = Depends(user_id)):
     return learning_cards.save(UUID(uid), body.attempt_id, body.kind, body.source_id, request_id)
+
+
+@router.post('/cards/visits')
+def visit_cards(uid: str = Depends(user_id)):
+    return learning_review.visit(UUID(uid))
+
+
+@router.put('/cards/{cid}/reviews/{rid}')
+def start_card_review(cid: UUID, rid: UUID, uid: str = Depends(user_id)):
+    return learning.start_card_review(UUID(uid), cid, rid)
 
 
 @router.get('/cards/{cid}')

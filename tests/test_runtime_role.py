@@ -27,6 +27,7 @@ def test_runtime_role_can_write_but_cannot_change_schema(monkeypatch):
             connection.exec_driver_sql('CREATE TABLE public.probe (id int primary key, value text)')
             connection.exec_driver_sql('CREATE TABLE public.learning_cards (id int primary key, value text)')
             connection.exec_driver_sql('CREATE TABLE public.learning_card_saves (id int primary key)')
+            connection.exec_driver_sql('CREATE TABLE public.learning_review_stats (id int primary key, visits int)')
         monkeypatch.setattr(runtime_role, 'get_engine', lambda: owner)
         monkeypatch.setenv('RUNTIME_DB_USER', role)
         monkeypatch.setenv('RUNTIME_DB_PASSWORD', 'local@runtime:%test')
@@ -41,9 +42,13 @@ def test_runtime_role_can_write_but_cannot_change_schema(monkeypatch):
             connection.exec_driver_sql('DELETE FROM public.learning_cards WHERE id = 1')
             connection.exec_driver_sql('INSERT INTO public.learning_card_saves VALUES (1)')
             assert connection.scalar(text('SELECT id FROM public.learning_card_saves')) == 1
+            connection.exec_driver_sql('INSERT INTO public.learning_review_stats VALUES (1, 1)')
+            connection.exec_driver_sql('UPDATE public.learning_review_stats SET visits = visits + 1 WHERE id = 1')
+            assert connection.scalar(text('SELECT visits FROM public.learning_review_stats')) == 2
         for sql in ['CREATE TABLE public.forbidden (id int)', 'ALTER TABLE public.probe ADD COLUMN forbidden int',
                     'SELECT * FROM public.alembic_version', "UPDATE public.learning_cards SET value = 'changed'",
-                    'UPDATE public.learning_card_saves SET id = 2', 'DELETE FROM public.learning_card_saves']:
+                    'UPDATE public.learning_card_saves SET id = 2', 'DELETE FROM public.learning_card_saves',
+                    'DELETE FROM public.learning_review_stats']:
             with pytest.raises(DBAPIError):
                 with runtime.begin() as connection:
                     connection.exec_driver_sql(sql)
