@@ -379,8 +379,6 @@ def hint(uid, aid, level, question=None):
             raise HTTPException(409, '힌트는 순서대로 열어 주세요.')
         if not attempt.completed_at:
             attempt.hint_count = max(attempt.hint_count, level)
-            if question:
-                attempt.stage_two_progress = {**attempt.stage_two_progress, 'assisted': True}
         return public_attempt(session, attempt)
 
 
@@ -714,7 +712,8 @@ def process_turn(job):
         if question and outcome.actions:
             saved = attempt.stage_two_progress
             actions = list(dict.fromkeys([*saved['actions'], *outcome.actions]))
-            attempt.stage_two_progress = {**saved, 'actions': actions}
+            attempt.stage_two_progress = {**saved, 'actions': actions,
+                                          'assisted': saved['assisted'] or row.hint_count > 0}
             attempt.hint_count = 0
             next_id = current_question(attempt)
             row.result = {**row.result, 'question_changed': True}

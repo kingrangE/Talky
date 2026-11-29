@@ -176,3 +176,54 @@ def test_stale_tab_starts_displayed_variant_and_replays_frozen_attempt(cafe, mon
         replay = owner.put(first, json=choose('help')).json()
         assert (other['id'], other['variant']) == (replay['id'], replay['variant']) == (original['id'], 'challenge')
         assert tab.get('/api/learning').json()['next_course']['selected'] == 'help'
+
+
+def test_late_hint_cannot_reclassify_a_pending_success(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    stage_one(owner, monkeypatch)
+    key = uuid4()
+    opened = owner.put(f'/api/learning/starts/{key}', json={'lesson': stage_two.LESSON, 'variant': 'help'}).json()
+    path = '/api/learning/attempts/' + opened['id']
+    judgement(monkeypatch, 'I would like medium.', size='medium')
+    submitted = receipt(path) + '?question=size'
+    assert owner.put(submitted, content=WAV).json()['hints_used'] == 0
+    with TestClient(app, cookies=owner.cookies) as tab:
+        assert tab.put(path + '/hints/1?question=size').status_code == 200
+        process('learning')
+        result = tab.get(path).json()
+        assert result['completion'] == 'independent' and result['turn']['hints_used'] == 0
+        assert tab.put(submitted, content=WAV).json()['hints_used'] == 0
+        replay = owner.put(f'/api/learning/starts/{key}', json={'lesson': stage_two.LESSON, 'variant': 'help'}).json()
+        assert replay['id'] == result['id'] and replay['completion'] == 'independent'
+
+
+@pytest.mark.parametrize('variant, first', [('basic', 'size'), ('challenge', 'both')])
+def test_hints_follow_each_submission_and_preserve_prior_assistance(cafe, monkeypatch, variant, first):
+    owner, _, _, _ = cafe
+    stage_one(owner, monkeypatch)
+    opened = owner.put(f'/api/learning/starts/{uuid4()}', json={'lesson': stage_two.LESSON, 'variant': variant}).json()
+    path = '/api/learning/attempts/' + opened['id']
+    with TestClient(app, cookies=owner.cookies) as tab:
+        judgement(monkeypatch, 'I like the music.')
+        first_url = receipt(path) + f'?question={first}'
+        assert owner.put(first_url, content=WAV).json()['hints_used'] == 0
+        assert tab.put(path + f'/hints/1?question={first}').status_code == 200
+        process('learning')
+        assert tab.get(path).json()['completed_actions'] == []
+        assert owner.put(first_url, content=WAV).json()['hints_used'] == 0
+
+        judgement(monkeypatch, 'I would like a large.', size='large')
+        assert owner.put(receipt(path) + f'?question={first}', content=WAV).json()['hints_used'] == 1
+        process('learning')
+        advanced = tab.get(path).json()
+        assert advanced['question_id'] == 'serving' and advanced['completed_actions'] == ['사이즈 전달']
+        assert advanced['hints'] == []
+        assert owner.put(path + f'/hints/1?question={first}').status_code == 409
+
+        judgement(monkeypatch, 'I will take it with me.', serving='take it with me')
+        assert tab.put(receipt(path) + '?question=serving', content=WAV).json()['hints_used'] == 0
+        assert owner.put(path + '/hints/1?question=serving').status_code == 200
+        process('learning')
+        result = tab.get(path).json()
+        assert result['completed_actions'] == ['사이즈 전달', '포장 여부 전달']
+        assert result['turn']['hints_used'] == 0 and result['completion'] == 'assisted'
