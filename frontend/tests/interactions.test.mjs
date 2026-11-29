@@ -598,7 +598,7 @@ test('cafe view restores an attempt, survives denied and unsupported recording, 
 test('cafe navigation releases a recording and ignores an earlier screen request', async () => {
   history.replaceState({}, '', '/?learning=1&lesson=fixture');
   let stops = 0;
-  let detailSignal;
+  let hintSignal;
   let releaseHint;
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
     getUserMedia: async () => ({ getTracks: () => [{ stop() { stops++; } }] }),
@@ -611,9 +611,8 @@ test('cafe navigation releases a recording and ignores an earlier screen request
   globalThis.fetch = async (url, { signal } = {}) => {
     if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
     if (url === '/api/conversations?offset=0') return response([]);
-    if (url.includes('/hints/')) return new Promise(resolve => { releaseHint = resolve; });
+    if (url.includes('/hints/')) return new Promise(resolve => { releaseHint = resolve; hintSignal = signal; });
     if (url === '/api/learning') return response({ active_id: 'fixture' });
-    detailSignal = signal;
     return response({ id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 });
   };
   const click = async label => React.act(async () => {
@@ -625,7 +624,7 @@ test('cafe navigation releases a recording and ignores an earlier screen request
   assert.match(document.querySelector('.learning [role="status"]').textContent, /녹음 중/);
   await click('뜻 힌트 열기');
   await click('‹ 회화 학습');
-  assert.ok(stops >= 1 && detailSignal.aborted);
+  assert.ok(stops >= 1 && hintSignal.aborted);
   assert.equal(document.activeElement.textContent, '회화 학습');
   await React.act(async () => {
     releaseHint(response({ hints: [{ label: '뜻', text: '이전 화면 요청', lang: 'ko' }] }));
@@ -634,4 +633,96 @@ test('cafe navigation releases a recording and ignores an earlier screen request
   assert.doesNotMatch(document.querySelector('.learning').textContent, /이전 화면 요청/);
   assert.equal(new URLSearchParams(location.search).has('lesson'), false);
   history.replaceState({}, '', '/');
+});
+
+const cafeView = { id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 };
+const cafeButton = label => [...document.querySelectorAll('.learning button')].find(button => button.textContent === label);
+
+async function openCafe(fetchFixture) {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning') return response({ active_id: 'fixture' });
+    if (url === '/api/learning/attempts/fixture') return response(cafeView);
+    return fetchFixture(url, options);
+  };
+  await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+}
+
+test('hanging cafe audio can be skipped or time out and a late response cannot play', async t => {
+  let deliver, audioSignal, consumed = false;
+  globalThis.AudioContext = class { state = 'running'; };
+  try {
+    await openCafe((_url, { signal }) => new Promise(resolve => { deliver = resolve; audioSignal = signal; }));
+    await React.act(async () => cafeButton('점원 대사 듣기').click());
+    assert.ok(cafeButton('음성 건너뛰기'));
+    await React.act(async () => cafeButton('음성 건너뛰기').click());
+    assert.ok(audioSignal.aborted);
+    assert.equal(cafeButton('말하기').disabled, false);
+    await React.act(async () => deliver({ ok: true, arrayBuffer() { consumed = true; } }));
+    assert.equal(consumed, false);
+    assert.equal(document.querySelector('.learning [role=alert]'), null);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await React.act(async () => cafeButton('점원 대사 듣기').click());
+    await React.act(async () => t.mock.timers.tick(8000));
+    assert.ok(audioSignal.aborted);
+    assert.equal(cafeButton('점원 대사 듣기').disabled, false);
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /영어 대사/);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('cafe upload timeout preserves the accepted recording ID and polling recovers', async t => {
+  let uploadSignal, pollSignal, lateUpload, polls = 0;
+  const uploads = [];
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  } });
+  window.MediaRecorder = globalThis.MediaRecorder = class {
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable({ data: new Blob(['synthetic']) });
+      this.onstop();
+    }
+  };
+  try {
+    await openCafe((url, { method, signal, body }) => {
+      const id = url.split('/').at(-1);
+      if (method === 'PUT') {
+        uploads.push({ id, body });
+        if (uploads.length === 1) {
+          uploadSignal = signal;
+          return new Promise(resolve => { lateUpload = resolve; });
+        }
+        return response({ id, status: 'queued' });
+      }
+      if (++polls === 1) {
+        pollSignal = signal;
+        return new Promise(() => {});
+      }
+      return response({ id, status: 'processing' });
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const advance = ms => React.act(async () => t.mock.timers.tick(ms));
+    await React.act(async () => cafeButton('말하기').click());
+    await React.act(async () => cafeButton('녹음 끝내기').click());
+    await React.act(async () => cafeButton('녹음 보내기').click());
+    await advance(30000);
+    assert.ok(uploadSignal.aborted);
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /응답이 늦/);
+    assert.equal(cafeButton('녹음 보내기').disabled, false);
+    await React.act(async () => cafeButton('녹음 보내기').click());
+    assert.deepEqual(uploads[1], uploads[0]);
+    await React.act(async () => lateUpload(response({ id: uploads[0].id, status: 'failed' })));
+    await advance(700);
+    await advance(8000);
+    assert.ok(pollSignal.aborted);
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /응답이 늦/);
+    await advance(1000);
+    assert.equal(polls, 2);
+    assert.equal(document.querySelector('.learning [role=alert]'), null);
+    assert.match(document.querySelector('.learning [role=status]').textContent, /녹음을 확인/);
+  } finally { history.replaceState({}, '', '/'); }
 });

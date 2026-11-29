@@ -348,3 +348,11 @@ def test_verdict_requires_approved_action_and_contiguous_evidence(monkeypatch):
     with pytest.raises(ValueError) as exc:
         learning_evaluation.evaluate(CAFE, TRANSCRIPT, 'en')
     assert exc.value.code == 'response_invalid'
+
+
+def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):
+    owner, _, _, _ = cafe
+    path = start(owner)
+    timer = owner.get(path).json()['record_seconds']
+    slightly_late = neural2.encode(b'\x00\x00' * int(neural2.RATE * (timer + 0.25)))
+    assert owner.put(receipt(path), content=slightly_late).status_code == 200

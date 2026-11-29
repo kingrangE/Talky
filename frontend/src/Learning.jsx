@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, json } from './api.js';
+import { api, json, withDeadline } from './api.js';
 import { playAudio, playbackMessage, recordingMessage, startCapture } from './audio.js';
 import './learning.css';
 
@@ -16,6 +16,10 @@ const failures = {
   expired: '녹음을 처리하거나 확인할 시간이 지났어요. 다시 녹음해 주세요.',
 };
 
+function learningApi(signal, path, options = {}, timeout = 8000) {
+  return withDeadline(signal, timeout, requestSignal => api(path, { ...options, signal: requestSignal }));
+}
+
 export default function Learning({ attemptId, onNavigate }) {
   return <LearningScreen key={attemptId || 'home'} attemptId={attemptId} onNavigate={onNavigate}/>;
 }
@@ -26,6 +30,7 @@ function LearningScreen({ attemptId, onNavigate }) {
   const [complete, setComplete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pollError, setPollError] = useState('');
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState('idle');
   const [clip, setClip] = useState(null);
@@ -39,6 +44,7 @@ function LearningScreen({ attemptId, onNavigate }) {
   const screen = !attemptId ? 'home' : complete ? 'result' : 'lesson';
 
   function update(attempt) {
+    setPollError('');
     setData(attempt);
     setTurn(attempt.turn);
     setComplete(attempt.completed);
@@ -47,7 +53,7 @@ function LearningScreen({ attemptId, onNavigate }) {
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
-    void api(attemptId ? attemptPath : '/learning', { signal: controller.signal }).then(value => {
+    void learningApi(controller.signal, attemptId ? attemptPath : '/learning').then(value => {
       if (controller.signal.aborted) return;
       if (attemptId) update(value);
       else setData(value);
@@ -65,23 +71,24 @@ function LearningScreen({ attemptId, onNavigate }) {
 
   useEffect(() => {
     if (!turn || (!pending.has(turn.status) && turn.status !== 'confirm')) return;
-    const signal = scope.current.signal;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer;
-    let stopped = false;
     async function poll() {
       try {
-        const next = await api(`/learning/turns/${turn.id}`, { signal });
-        if (signal.aborted || stopped) return;
+        const next = await learningApi(signal, `/learning/turns/${turn.id}`);
+        if (signal.aborted) return;
+        setPollError('');
         setTurn(next);
         if (next.result?.outcome === 'achieved') setComplete(true);
       } catch (err) {
-        if (!signal.aborted && !stopped) setError(err.message);
+        if (!signal.aborted) setPollError(err.message);
       } finally {
-        if (!signal.aborted && !stopped) timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 1000);
+        if (!signal.aborted) timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 1000);
       }
     }
     timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 700);
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [turn?.id, turn?.status]);
 
   async function run(action) {
@@ -96,34 +103,45 @@ function LearningScreen({ attemptId, onNavigate }) {
   function start() {
     startKey.current ||= crypto.randomUUID();
     return run(async signal => {
-      const next = await api(`/learning/starts/${startKey.current}`, { ...json('PUT', { lesson: 'cafe' }), signal });
+      const next = await learningApi(signal, `/learning/starts/${startKey.current}`, json('PUT', { lesson: 'cafe' }));
       if (!signal.aborted) onNavigate(next.id);
     });
   }
 
   function showHint() {
     return run(async signal => {
-      const next = await api(`${attemptPath}/hints/${data.hints.length + 1}`, { method: 'PUT', signal });
+      const next = await learningApi(signal, `${attemptPath}/hints/${data.hints.length + 1}`, { method: 'PUT' });
       if (!signal.aborted) update(next);
     });
   }
 
   async function play() {
-    const signal = scope.current.signal;
+    const controller = new AbortController();
+    let stop;
+    const cancel = () => { controller.abort(); stop?.(); };
+    playback.current = cancel;
     setPlaying(true);
     setError('');
     try {
-      const stop = await playAudio(`/api${attemptPath}/clerk-audio`, () => {
-        if (!signal.aborted) setPlaying(false);
-      }, { signal });
-      if (signal.aborted) stop();
-      else playback.current = stop;
+      await withDeadline(controller.signal, 8000, async signal => {
+        stop = await playAudio(`/api${attemptPath}/clerk-audio`, () => {
+          if (playback.current === cancel) skipPlayback();
+        }, { signal });
+        if (signal.aborted) stop();
+      });
     } catch (err) {
-      if (!signal.aborted) {
-        setPlaying(false);
-        setError(`${playbackMessage(err)} 위 영어 대사를 읽고 연습을 이어갈 수 있어요.`);
+      if (playback.current === cancel && !controller.signal.aborted) {
+        skipPlayback();
+        const message = err.name === 'TimeoutError' ? err.message : playbackMessage(err);
+        setError(`${message} 위 영어 대사를 읽고 연습을 이어갈 수 있어요.`);
       }
     }
+  }
+
+  function skipPlayback() {
+    playback.current?.();
+    playback.current = null;
+    setPlaying(false);
   }
 
   async function finish() {
@@ -148,8 +166,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     setClip(null);
     setRecording('requesting');
     setError('');
-    playback.current?.();
-    setPlaying(false);
+    skipPlayback();
     try {
       const active = await startCapture(finish, data.record_seconds);
       if (signal.aborted || request !== captureRequest.current) active.cancel();
@@ -173,8 +190,9 @@ function LearningScreen({ attemptId, onNavigate }) {
   function submit() {
     return run(async signal => {
       try {
-        const next = await api(`${attemptPath}/turns/${clip.id}`, { method: 'PUT', body: clip.blob, signal });
+        const next = await learningApi(signal, `${attemptPath}/turns/${clip.id}`, { method: 'PUT', body: clip.blob }, 30000);
         if (!signal.aborted) {
+          setPollError('');
           setClip(null);
           setTurn(next);
           if (next.result?.outcome === 'achieved') setComplete(true);
@@ -182,12 +200,13 @@ function LearningScreen({ attemptId, onNavigate }) {
       } catch (err) {
         if (err.status === 400 && !signal.aborted) setClip(null);
         if (err.status === 409 && !signal.aborted) {
-          const updated = await api(attemptPath, { signal });
+          const updated = await learningApi(signal, attemptPath);
           if (!signal.aborted) {
             setClip(null);
             update(updated);
           }
         }
+        if (err.name === 'TimeoutError') throw new Error('응답이 늦어지고 있어요. 같은 녹음을 다시 보내 접수 상태를 확인해 주세요.');
         throw err;
       }
     });
@@ -195,10 +214,9 @@ function LearningScreen({ attemptId, onNavigate }) {
 
   function confirm(accept) {
     return run(async signal => {
-      const next = await api(`${attemptPath}/turns/${turn.id}/confirmation`, {
-        ...json('PUT', { accept }), signal,
-      });
+      const next = await learningApi(signal, `${attemptPath}/turns/${turn.id}/confirmation`, json('PUT', { accept }));
       if (!signal.aborted) {
+        setPollError('');
         setTurn(next);
         if (next.result?.outcome === 'achieved') setComplete(true);
       }
@@ -243,10 +261,11 @@ function LearningScreen({ attemptId, onNavigate }) {
             <button className="learn-secondary" disabled={playing || recording !== 'idle'} onClick={play}>
               {playing ? '재생 중…' : '점원 대사 듣기'}
             </button>
+            {playing && <button className="learn-secondary" onClick={skipPlayback}>음성 건너뛰기</button>}
             <div className="learn-actions">
               {clip && <button className="learn-action" disabled={locked} onClick={submit}>녹음 보내기</button>}
               <button className={clip ? 'learn-secondary' : 'learn-action'}
-                disabled={locked || playing || recording === 'finishing'}
+                disabled={locked || recording === 'finishing'}
                 onClick={recording === 'requesting' ? cancelMicrophoneRequest : recording === 'recording' ? finish : begin}>
                 {recording === 'requesting' ? '마이크 요청 취소' : recording === 'recording' ? '녹음 끝내기' : clip ? '다시 녹음' : '말하기'}
               </button>
@@ -278,7 +297,7 @@ function LearningScreen({ attemptId, onNavigate }) {
         </div>
       </article>}
       {!data && !error && <p role="status">수업을 불러오고 있어요…</p>}
-      {error && <p className="learn-error" role="alert">{error}</p>}
+      {(error || pollError) && <p className="learn-error" role="alert">{error || pollError}</p>}
       {!data && error && <button className="learn-secondary" onClick={() => window.location.reload()}>다시 불러오기</button>}
     </div>
     <aside className="learn-card learn-route" aria-labelledby="learning-route">

@@ -18,7 +18,7 @@ from app.learning_lesson import CAFE
 from app.mock_exam.privacy import audio_store
 from app.settings import get_settings
 
-RECORD_SECONDS = 20
+MAX_RECORD_SECONDS = 20
 TURN_LIFETIME = timedelta(minutes=5)
 JOB_SECONDS = 90
 ACTIVE_PER_USER = 2
@@ -66,10 +66,12 @@ def public_attempt(session, attempt):
     last = session.scalar(select(LearningTurn).where(LearningTurn.attempt_id == attempt.id)
                           .order_by(LearningTurn.created_at.desc(), LearningTurn.id.desc()).limit(1))
     completed = attempt.completed_at is not None or bool(last and (last.result or {}).get('outcome') == 'achieved')
+    # Browser scheduling and the recorder's final frame can outlast its timer.
+    recording_timer = max(0.5, min(MAX_RECORD_SECONDS, get_settings().MAX_AUDIO_SECONDS) - 1)
     return {'id': attempt.id, 'completed': completed,
             'line': attempt.definition['line'], 'version': attempt.definition['version'],
             'hints': attempt.definition['hints'][:attempt.hint_count],
-            'turn': public_turn(last), 'record_seconds': RECORD_SECONDS}
+            'turn': public_turn(last), 'record_seconds': recording_timer}
 
 
 def home(uid):
@@ -159,7 +161,7 @@ def submit(uid, aid, rid, data):
         existing = turn_for(session, uid, rid)
         if existing is not None:
             return replay(existing, aid, digest)
-    validate_audio(data, max_seconds=RECORD_SECONDS)
+    validate_audio(data, max_seconds=MAX_RECORD_SECONDS)
     path = audio_store().save(str(aid), 1, data)
     accepted = False
     try:

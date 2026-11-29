@@ -88,8 +88,10 @@ export async function startCapture(onLimit, seconds = 90) {
 
 export async function playAudio(url, onEnded = () => {}, { signal } = {}) {
   const ctx = await unlockAudio();
+  signal?.throwIfAborted();
   if (ctx.state !== 'running') throw new PlaybackError('음성을 재생하려면 재생 버튼을 눌러 주세요.');
   const response = await fetch(url, { credentials: 'same-origin', ...(signal && { signal }) });
+  signal?.throwIfAborted();
   if (!response.ok) throw new PlaybackError('음성을 불러올 수 없거나 보관 기간이 지났습니다. 자막으로 답변을 확인해 주세요.');
   const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
   signal?.throwIfAborted();
