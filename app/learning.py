@@ -27,9 +27,9 @@ QUEUE_LOCK = 74201981
 START_LOCK = 74201982
 MAX_TRIES = 3
 WORK = ('queued', 'processing')
-FOLLOWUP_PREFIX = 'followup_'
-TURN_WORK = (*WORK, *(FOLLOWUP_PREFIX + status for status in WORK))
-ACTIVE = (*TURN_WORK, 'confirm', FOLLOWUP_PREFIX + 'confirm')
+CATALOG_QUEUE_PREFIX = 'catalog_v1_'
+TURN_WORK = (*WORK, *(CATALOG_QUEUE_PREFIX + status for status in WORK))
+ACTIVE = (*TURN_WORK, 'confirm', CATALOG_QUEUE_PREFIX + 'confirm')
 
 
 def now():
@@ -58,7 +58,7 @@ def public_turn(turn):
     if turn is None:
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
-    status = 'failed' if expired else turn.status.removeprefix(FOLLOWUP_PREFIX)
+    status = 'failed' if expired else turn.status.removeprefix(CATALOG_QUEUE_PREFIX)
     return {
         'id': turn.request_id, 'status': status,
         'transcript': turn.transcript if status in ('confirm', 'evaluated') else None,
@@ -308,8 +308,10 @@ def submit(uid, aid, rid, data, followup=False):
                     or session.scalar(select(func.count()).select_from(active.where(
                         LearningTurn.user_id == uid).subquery())) >= ACTIVE_PER_USER):
                 raise HTTPException(429, '녹음 처리 한도에 도달했어요. 잠시 후 다시 보내 주세요.')
+            # Frozen catalog definitions carry a lesson ID. Original cafe snapshots share the released queue.
+            queued = CATALOG_QUEUE_PREFIX + 'queued' if followup or 'lesson_id' in attempt.definition else 'queued'
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
-                                status=FOLLOWUP_PREFIX + 'queued' if followup else 'queued',
+                                status=queued,
                                 audio_path=path, hint_count=0 if followup else attempt.hint_count,
                                 expires_at=now() + TURN_LIFETIME)
             session.add(turn)
@@ -398,12 +400,12 @@ def attempt_limit(model):
 
 
 def active_status(row, status):
-    # Released workers select literal statuses. Keep every active follow-up state outside that queue.
-    return FOLLOWUP_PREFIX + status if isinstance(row, LearningTurn) and row.followup else status
+    # The stored lane stays with the job through confirmation, retries and lease recovery.
+    return CATALOG_QUEUE_PREFIX + status if row.status.startswith(CATALOG_QUEUE_PREFIX) else status
 
 
 def worker_statuses(model, status):
-    return (status, FOLLOWUP_PREFIX + status) if model is LearningTurn else (status,)
+    return (status, CATALOG_QUEUE_PREFIX + status) if model is LearningTurn else (status,)
 
 
 def expire(session, model, clock):

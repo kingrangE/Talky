@@ -6,6 +6,8 @@ import './learning.css';
 const steps = ['한 문장으로 요청하기', '짧게 주고받기', '달라진 상황에 대응하기', '내 이야기를 이어가기', '의견과 이유 나누기'];
 const completionLabels = { assisted: '도움받아 완료', independent: '혼자 해냄' };
 const pending = new Set(['queued', 'processing']);
+const turnStatuses = new Set([...pending, 'confirm', 'evaluated', 'discarded', 'failed']);
+const catalogUnavailable = '회화 학습을 연결하고 있어요. 잠시 후 다시 시도해 주세요.';
 const messages = {
   queued: '녹음을 받았어요. 처리 순서를 기다리고 있어요.',
   processing: '녹음을 확인하고 있어요.',
@@ -43,6 +45,7 @@ function LearningScreen({ attemptId, onNavigate }) {
   const attemptPath = `/learning/attempts/${encodeURIComponent(attemptId)}`;
   const screen = !attemptId ? 'home' : data?.completed ? 'result' : 'lesson';
   const followupOpen = data?.followup?.state === 'open';
+  const catalogAttempt = Boolean(data?.lesson_id && (data.lesson_id !== 'cafe' || data.version > 1));
   const awaitingResult = turn?.result?.outcome === 'achieved' && (screen === 'lesson' || followupOpen);
 
   function requireFollowup(value) {
@@ -51,8 +54,14 @@ function LearningScreen({ attemptId, onNavigate }) {
     }
   }
 
+  function requireTurn(value) {
+    requireFollowup(value);
+    if (!turnStatuses.has(value.status)) throw new Error(catalogUnavailable);
+  }
+
   function update(attempt) {
     requireFollowup(attempt);
+    if (catalogAttempt && !attempt.lesson_id) throw new Error(catalogUnavailable);
     setPollError('');
     setData(attempt);
     setTurn(attempt.completed ? attempt.followup?.turn : attempt.turn);
@@ -85,7 +94,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     async function poll() {
       try {
         const next = awaitingResult ? turn : await learningApi(signal, `/learning/turns/${turn.id}`);
-        requireFollowup(next);
+        requireTurn(next);
         if (next.result?.outcome === 'achieved') {
           const attempt = await learningApi(signal, attemptPath);
           if (!signal.aborted) update(attempt);
@@ -101,7 +110,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     }
     timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 700);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [turn?.id, turn?.status, awaitingResult, attemptPath, followupOpen]);
+  }, [turn?.id, turn?.status, awaitingResult, attemptPath, followupOpen, catalogAttempt]);
 
   async function run(action) {
     const signal = scope.current.signal;
@@ -211,7 +220,7 @@ function LearningScreen({ attemptId, onNavigate }) {
         const path = `${attemptPath}/turns/${clip.id}${followupOpen ? '?followup=true' : ''}`;
         const next = await learningApi(signal, path, { method: 'PUT', body: clip.blob }, 30000);
         if (!signal.aborted) {
-          requireFollowup(next);
+          requireTurn(next);
           setPollError('');
           setClip(null);
           setTurn(next);
@@ -235,7 +244,7 @@ function LearningScreen({ attemptId, onNavigate }) {
     return run(async signal => {
       const next = await learningApi(signal, `${attemptPath}/turns/${turn.id}/confirmation`, json('PUT', { accept }));
       if (!signal.aborted) {
-        requireFollowup(next);
+        requireTurn(next);
         setPollError('');
         setTurn(next);
       }

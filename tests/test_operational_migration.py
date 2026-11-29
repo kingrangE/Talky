@@ -220,3 +220,55 @@ def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_d
     migrate("downgrade", "0016_discard_failed_transcripts")
     with engine.connect() as connection:
         assert connection.scalar(text('SELECT count(*) FROM learning_turns')) == 4
+
+
+def test_catalog_queue_migration_preserves_work_and_rejects_old_api_writes(migration_db):
+    from datetime import datetime, timezone
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.models import LearningAttempt, LearningTurn, User
+    from app.learning_lesson import CAFE, CHECK, LESSONS
+
+    engine, migrate = migration_db
+    migrate('upgrade', '0018_learning_followup_queue')
+    sessions = sessionmaker(bind=engine)
+    clock = datetime.now(timezone.utc)
+
+    def add_turn(session, aid, status, **fields):
+        request_id = uuid.uuid4()
+        session.add(LearningTurn(user_id=uid, attempt_id=aid, request_id=request_id, digest='fixture',
+                                 hint_count=0, status=status, expires_at=clock, **fields))
+        return request_id
+
+    with sessions.begin() as session:
+        user = User()
+        session.add(user)
+        session.flush()
+        uid = user.id
+        legacy = LearningAttempt(user_id=uid, request_id=uuid.uuid4(), lesson='cafe', definition=CAFE)
+        catalog = LearningAttempt(user_id=uid, request_id=uuid.uuid4(), lesson=CHECK, definition=LESSONS[CHECK])
+        session.add_all([legacy, catalog])
+        session.flush()
+        legacy_id, catalog_id = legacy.id, catalog.id
+        baseline = add_turn(session, legacy_id, 'queued')
+        active = add_turn(session, catalog_id, 'processing', attempts=2, lease_until=clock)
+        optional = add_turn(session, catalog_id, 'followup_confirm', followup=True)
+        past = add_turn(session, catalog_id, 'evaluated', result={'outcome': 'achieved'})
+
+    migrate('upgrade', 'head')
+    with engine.connect() as connection:
+        records = {row.request_id: row for row in connection.execute(text(
+            'SELECT request_id, status, attempts, lease_until, result FROM learning_turns'))}
+        assert records[baseline].status == 'queued'
+        assert records[active].status == 'catalog_v1_processing'
+        assert (records[active].attempts, records[active].lease_until) == (2, clock)
+        assert records[optional].status == 'catalog_v1_confirm'
+        assert (records[past].status, records[past].result) == ('evaluated', {'outcome': 'achieved'})
+
+    with pytest.raises(IntegrityError, match='catalog learning turns require the catalog queue'):
+        with sessions.begin() as session:
+            add_turn(session, catalog_id, 'queued')
+    with sessions.begin() as session:
+        add_turn(session, legacy_id, 'queued')
+        add_turn(session, catalog_id, 'catalog_v1_queued')

@@ -412,7 +412,7 @@ def test_scene_evaluation_contract(monkeypatch, lesson, transcript, expected):
                            guidance='다시 시도해 보세요.', suggested_expression=definition['examples'][0]))
     verdict = learning_evaluation.evaluate(definition, transcript, 'en')
     assert (verdict.outcome, verdict.action_id, verdict.evidence) == (expected, action, transcript)
-    if lesson == CHECK and expected == 'retry':
+    if lesson == CHECK:
         assert verdict.suggested_expression is None
 
 
@@ -654,6 +654,65 @@ def test_followup_lifecycle_stays_outside_the_previous_worker_queue(cafe, monkey
     result = owner.get(review).json()['followup']['turn']
     assert (result['status'], result['result']) == ('failed', {'error_code': 'expired'})
     assert owner.get(review).json()['stage_completion'] == award
+
+
+def test_catalog_submissions_are_isolated_and_check_examples_are_opt_in(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+
+    def enqueue(path, *, catalog=True):
+        url = receipt(path)
+        response = (owner if catalog else other).put(url, content=WAV)
+        assert response.status_code == 200
+        uid = UUID(response.json()['id'])
+        with scope() as session:
+            status = session.scalar(select(LearningTurn.status).where(LearningTurn.request_id == uid))
+        assert status == ('catalog_v1_queued' if catalog else 'queued')
+        assert response.json()['status'] == 'queued'
+        return url
+
+    legacy = legacy_attempt(other, scope)
+    enqueue(legacy, catalog=False)
+    process('learning')
+    assert other.get(legacy).json()['completed']
+
+    for lesson, transcript in [('cafe', TRANSCRIPT), ('shop', 'How much is this hat?'),
+                               ('directions', 'Where is the library?')]:
+        path = start(owner, lesson=lesson)
+        spoken(monkeypatch, LESSONS[lesson]['action'], transcript)
+        enqueue(path)
+        process('learning')
+        assert owner.get(path).json()['completed']
+
+    path = start(owner, lesson=CHECK)
+    example = LESSONS[CHECK]['hints'][-1]['text']
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('레몬 케이크 주세요.', 'ko', False))
+    enqueue(path)
+    process('learning')
+    result = owner.get(path).json()
+    assert result['turn']['result']['suggested_expression'] is None
+    assert result['turn']['hints_used'] == 0 and result['hints'] == [] and example not in str(result)
+
+    for outcome in ('retry', 'uncertain'):
+        spoken(monkeypatch, 'order_dessert', 'Something completely different.', outcome)
+        model(monkeypatch, dict(outcome=outcome, action_id=None, evidence='completely different',
+                               guidance=f'이렇게 말해 보세요. {example}', suggested_expression=example))
+        url = enqueue(path)
+        process('learning')
+        if outcome == 'uncertain':
+            detail = owner.get(path).json()
+            assert detail['turn']['status'] == 'confirm' and example not in str(detail)
+            assert owner.put(url + '/confirmation', json={'accept': True}).json()['status'] == 'queued'
+            process('learning')
+        detail = owner.get(path).json()
+        assert example not in str(detail) and detail['hints'] == [] and not detail['completed']
+
+    for level in (1, 2, 3):
+        detail = owner.put(f'{path}/hints/{level}').json()
+        assert (example in str(detail)) is (level == 3)
+    spoken(monkeypatch, 'order_dessert', 'The tart, please.')
+    enqueue(path)
+    process('learning')
+    assert owner.get(path).json()['stage_completion']['result'] == 'assisted'
 
 
 def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):

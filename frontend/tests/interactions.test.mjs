@@ -791,26 +791,27 @@ for (const result of ['assisted', 'independent']) {
   });
 }
 
-test('the follow-up keeps polling when a rolled-back API serves an older receipt', async t => {
+for (const followup of [false, true]) test(`catalog ${followup ? 'follow-up' : 'scene'} keeps polling across an older API`, async t => {
   history.replaceState({}, '', '/?learning=1&lesson=dessert-fixture');
-  const attempt = { ...cafeView, id: 'dessert-fixture', lesson_id: 'dessert-check', completed: true,
-    success: '원하는 디저트를 주문했어요!', stage_completion: { attempt_id: 'dessert-fixture', result: 'independent' },
-    followup: { state: 'open', line: 'For here or to go?', turn: { id: 'turn', status: 'queued', followup: true } } };
+  const turn = { id: 'turn', status: 'queued', followup };
+  const attempt = { ...cafeView, id: 'dessert-fixture', lesson_id: 'dessert-check', completed: followup,
+    success: '원하는 디저트를 주문했어요!', stage_completion: followup ? { attempt_id: 'dessert-fixture', result: 'independent' } : null,
+    turn: followup ? null : turn, followup: followup ? { state: 'open', line: 'For here or to go?', turn } : null };
   let polls = 0;
   globalThis.fetch = async url => {
     if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
     if (url.startsWith('/api/conversations?')) return response([]);
     if (url === '/api/learning/attempts/dessert-fixture') return response(attempt);
     if (url === '/api/learning/turns/turn') return response(++polls === 1
-      ? { id: 'turn', status: 'followup_confirm' }
-      : { id: 'turn', status: 'confirm', followup: true, transcript: 'I will eat it here.' });
+      ? { id: 'turn', status: 'catalog_v1_confirm' }
+      : { id: 'turn', status: 'confirm', followup, transcript: 'This is the restored transcript.' });
     return response({}, 404);
   };
   try {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     await React.act(async () => root.render(React.createElement(App)));
     await React.act(async () => t.mock.timers.tick(700));
-    assert.match(document.querySelector('.learning [role=alert]').textContent, /선택 연습을 연결/);
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /연결하고 있어요/);
     assert.equal(cafeButton('말하기').disabled, true);
     await React.act(async () => t.mock.timers.tick(1000));
     assert.equal(polls, 2);

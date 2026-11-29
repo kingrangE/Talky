@@ -50,7 +50,8 @@ def evaluate(definition, transcript, language):
     if (verdict.action_id != expected or not verdict.evidence.strip()
             or verdict.evidence not in transcript or not _has_hangul(verdict.guidance)):
         raise UserFacingError('response_invalid')
-    if assessment and verdict.outcome == 'retry':
-        return verdict.model_copy(update={'guidance': '메뉴 중 원하는 디저트 하나를 골라 영어로 주문해 보세요.',
-                                          'suggested_expression': None})
+    if assessment:
+        guidance = {'achieved': definition['success'], 'retry': definition['goal'],
+                    'uncertain': '말한 뜻을 확인하기 어려워요. 전사를 확인해 주세요.'}
+        return verdict.model_copy(update={'guidance': guidance[verdict.outcome], 'suggested_expression': None})
     return verdict
