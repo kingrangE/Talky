@@ -390,9 +390,6 @@ def start_card_review(uid, cid, rid):
         card = session.scalar(learning_cards.owned(uid).where(LearningCard.id == cid))
         if card is None:
             raise learning_cards.missing()
-        variant = learning_review.variant(card)
-        if variant is None:
-            raise HTTPException(409, '이 카드에는 말하기 상황이 아직 없어요.')
         replay = session.get(LearningStart, (uid, rid))
         attempt = (session.get(LearningAttempt, replay.attempt_id) if replay else
                    session.scalar(select(LearningAttempt).where(
@@ -401,8 +398,12 @@ def start_card_review(uid, cid, rid):
             raise HTTPException(409, '이미 다른 활동에 사용한 요청이에요.')
         if attempt is None:
             attempt = session.scalar(select(LearningAttempt).where(
-                LearningAttempt.review_card_id == cid, LearningAttempt.completed_at.is_(None)).with_for_update())
+                LearningAttempt.user_id == uid, LearningAttempt.review_card_id == cid,
+                LearningAttempt.completed_at.is_(None)).with_for_update())
             if attempt is None:
+                variant = learning_review.variant(card)
+                if variant is None:
+                    raise HTTPException(409, '이 카드에는 말하기 상황이 아직 없어요.')
                 attempt = LearningAttempt(user_id=uid, request_id=rid, lesson=learning_review.LESSON,
                                           review_card_id=cid, definition=learning_review.definition(variant))
                 session.add(attempt)

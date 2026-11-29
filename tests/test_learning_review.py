@@ -157,6 +157,49 @@ def test_no_review_for_nonmatched_feedback_and_direction_is_a_new_target(cafe, m
     assert 'How do I get to the train station?' not in review.text
 
 
+def test_catalog_retirement_allows_replay_and_open_review_but_not_new_attempt(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+    card = make_card(owner)
+    cafe_path = start(owner)
+    feedback_id = finish_with_notes(owner, monkeypatch, cafe_path, 'Could I have a latte?', NOTES)
+    unrelated = save_card(owner, source(cafe_path, 'feedback', feedback_id)).json()
+    key, resume_key = uuid4(), uuid4()
+    original = begin(owner, card, key)
+    path = attempt_path(original)
+    card_path = f'{CARDS}/{card["id"]}'
+
+    monkeypatch.delitem(learning_review.SITUATIONS, ('cafe', 'iced-latte', card['source']['version']))
+    monkeypatch.delitem(learning_review.VARIANTS, 'hot-tea')
+
+    assert owner.get(card_path).json()['review_available']
+    assert {view['id']: view['review_available'] for view in owner.get(CARDS).json()} == {
+        card['id']: True, unrelated['id']: False,
+    }
+    assert other.get(card_path).status_code == begin(other, card, key).status_code == 404
+    conflict = begin(owner, unrelated, key)
+    assert conflict.status_code == 409 and '다른 활동' in conflict.json()['detail']
+    assert attempt_path(begin(owner, card, key)) == attempt_path(begin(owner, card, resume_key)) == path
+    assert owner.get(path).json()['goal'] == original.json()['goal']
+    assert owner.put(path + '/hints/1').json()['hints'][0]['text'] == EXAMPLE
+
+    turn = receipt(path)
+    review_model(monkeypatch, CORRECT, 'achieved')
+    assert owner.put(turn, content=WAV).status_code == 200
+    process('learning')
+    completed = owner.get(path).json()
+    assert completed['completion'] == 'assisted'
+    assert begin(owner, card, key).json() == begin(owner, card, resume_key).json() == completed
+    assert not owner.get(card_path).json()['review_available']
+    assert not any(view['review_available'] for view in owner.get(CARDS).json())
+    assert begin(owner, card).status_code == 409
+    with scope() as session:
+        assert session.scalar(select(LearningReviewStats.starts)) == 1
+
+    assert owner.delete(card_path).status_code == 200
+    assert owner.get(path).status_code == begin(owner, card, key).status_code == 404
+    assert begin(owner, card, resume_key).status_code == 404
+
+
 def test_uncertain_confirm_lease_expiry_and_retry_keep_review_lane(cafe, monkeypatch):
     owner, _, scope, _ = cafe
     path = attempt_path(begin(owner, make_card(owner)))
