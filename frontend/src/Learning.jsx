@@ -68,7 +68,7 @@ function TranscriptConfirmation({ transcript, busy, onConfirm }) {
       </button>
       <button className="learn-action" disabled={busy || !value || unsupported || tooLong}
         onClick={() => onConfirm(true, editing ? value : undefined)}>
-        {editing ? '수정한 문장으로 평가' : '맞아요!'}
+        {editing ? '이렇게 제출할게요!' : '맞아요!'}
       </button>
     </div>
   </div>;
@@ -281,7 +281,11 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     setRecording('finishing');
     try {
       const blob = await active.stop();
-      if (!signal.aborted) setClip({ blob, id: crypto.randomUUID(), question: data.question_id });
+      if (!signal.aborted) {
+        const recording = { blob, id: crypto.randomUUID(), question: data.question_id, followup: followupOpen };
+        setClip(recording);
+        void submit(recording);
+      }
     } catch (err) {
       if (!signal.aborted) setError(recordingMessage(err));
     } finally {
@@ -316,11 +320,11 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     setRecording('idle');
   }
 
-  function submit() {
+  function submit(clip) {
     return run(async signal => {
       try {
         const params = new URLSearchParams({ review_transcript: 'true' });
-        if (followupOpen) params.set('followup', 'true');
+        if (clip.followup) params.set('followup', 'true');
         else if (clip.question) params.set('question', clip.question);
         const path = `${attemptPath}/turns/${clip.id}?${params}`;
         const next = await learningApi(signal, path, { method: 'PUT', body: clip.blob }, 30000);
@@ -370,7 +374,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   const locked = busy || awaitingResult || pending.has(turn?.status) || turn?.status === 'confirm';
   const feedback = recording === 'requesting' ? '마이크 권한을 확인하고 있어요.'
     : recording === 'recording' ? '녹음 중이에요.' : recording === 'finishing' ? '녹음을 준비하고 있어요.'
-    : clip ? '녹음이 준비됐어요.' : turn?.status === 'failed'
+    : clip ? (busy ? '녹음을 보내고 있어요.' : '같은 녹음을 다시 보낼 수 있어요.') : turn?.status === 'failed'
       ? failures[turn.result?.error_code] || '녹음을 처리하지 못했어요. 다시 녹음해 주세요.'
       : pending.has(turn?.status) && turn.transcript ? '답변을 평가하고 있어요.'
       : turn?.result?.guidance || messages[turn?.status];
@@ -414,7 +418,9 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     {playing && <button className="learn-secondary" onClick={skipPlayback}>음성 건너뛰기</button>}
   </>;
   const recorder = <div className="learn-actions">
-    {clip && <button className="learn-action" disabled={locked} onClick={submit}>녹음 보내기</button>}
+    {clip && !busy && <button className="learn-action" disabled={locked} onClick={() => submit(clip)}>
+      다시 보내기
+    </button>}
     <button className={clip ? "learn-secondary" : "learn-action"}
       disabled={locked || recording === "finishing"}
       onClick={recording === "requesting" ? cancelMicrophoneRequest : recording === "recording" ? finish : begin}>

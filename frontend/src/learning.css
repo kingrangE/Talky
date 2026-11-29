@@ -110,9 +110,8 @@
 .learning .learn-hint { padding: 10px 13px; margin-top: 10px; border-radius: 13px; background: #f8eee6; }
 .learning .learn-transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
 .learning .learn-transcript[contenteditable]:focus {
-  outline: 2px solid var(--learn-plum);
-  outline-offset: 3px;
-  border-radius: 3px;
+  outline: none;
+  caret-color: var(--learn-plum);
 }
 .learning .learn-error { margin-top: 12px; color: #9c392f; }
 .learning .learn-route h2 { font-size: 1.35rem; }

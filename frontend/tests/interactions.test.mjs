@@ -709,12 +709,15 @@ test('cafe upload timeout preserves the accepted recording ID and polling recove
     const advance = ms => React.act(async () => t.mock.timers.tick(ms));
     await React.act(async () => cafeButton('말하기').click());
     await React.act(async () => cafeButton('녹음 끝내기').click());
-    await React.act(async () => cafeButton('녹음 보내기').click());
+    assert.equal(uploads.length, 1);
+    assert.equal(cafeButton('녹음 보내기'), undefined);
+    assert.equal(cafeButton('다시 보내기'), undefined);
+    assert.match(document.querySelector('.learning [role=status]').textContent, /녹음을 보내고/);
     await advance(30000);
     assert.ok(uploadSignal.aborted);
     assert.match(document.querySelector('.learning [role=alert]').textContent, /응답이 늦/);
-    assert.equal(cafeButton('녹음 보내기').disabled, false);
-    await React.act(async () => cafeButton('녹음 보내기').click());
+    assert.equal(cafeButton('다시 보내기').disabled, false);
+    await React.act(async () => cafeButton('다시 보내기').click());
     assert.deepEqual(uploads[1], uploads[0]);
     await React.act(async () => lateUpload(response({ id: uploads[0].id, status: 'failed' })));
     await advance(700);
@@ -728,7 +731,7 @@ test('cafe upload timeout preserves the accepted recording ID and polling recove
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('submitting a cafe recording keeps the sentence starter closed until requested', async t => {
+test('the recording limit submits once and keeps the sentence starter closed until requested', async t => {
   const expression = 'Can I get an iced latte?';
   const requests = [];
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
@@ -752,9 +755,10 @@ test('submitting a cafe recording keeps the sentence starter closed until reques
         result: { outcome: 'retry', guidance: '원하는 음료를 말해 보세요.', suggested_expression: expression } });
     });
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    for (const label of ['말하기', '녹음 끝내기', '녹음 보내기']) {
-      await React.act(async () => cafeButton(label).click());
-    }
+    await React.act(async () => cafeButton('말하기').click());
+    await React.act(async () => t.mock.timers.tick(cafeView.record_seconds * 1000));
+    assert.equal(requests.filter(url => url.includes('/attempts/fixture/turns/')).length, 1);
+    assert.equal(cafeButton('다시 보내기'), undefined);
     await React.act(async () => t.mock.timers.tick(700));
     const learning = document.querySelector('.learning');
     assert.match(learning.querySelector('[role=status]').textContent, /원하는 음료를 말해 보세요/);
@@ -813,7 +817,7 @@ test('learning polls at 400ms then allows editing a transcript before assessment
       editor.textContent = corrected;
       editor.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await React.act(async () => cafeButton('수정한 문장으로 평가').click());
+    await React.act(async () => cafeButton('이렇게 제출할게요!').click());
     assert.deepEqual(JSON.parse(requests.at(-1)[1].body), { accept: true, transcript: corrected });
     assert.match(document.querySelector('.learning [role=status]').textContent, /답변을 평가/);
     assert.match(document.querySelector('.learning').textContent, /I would like iced tea/);
