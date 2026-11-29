@@ -113,7 +113,6 @@ def test_read_indexes_preserve_existing_data_and_order(migration_db, monkeypatch
 
     def inspect_state(revision):
         with engine.connect() as connection:
-            check_schema(connection)
             assert connection.scalar(text("SELECT version_num FROM alembic_version")) == revision
             indexes = dict(connection.execute(text("""SELECT indexname, indexdef FROM pg_indexes
                 WHERE schemaname = current_schema() AND tablename IN ('conversations', 'conversation_turns')""")).all())
@@ -133,12 +132,12 @@ def test_read_indexes_preserve_existing_data_and_order(migration_db, monkeypatch
     with engine.begin() as blocker:
         blocker.execute(text("LOCK TABLE conversation_turns IN ROW EXCLUSIVE MODE"))
         with pytest.raises(subprocess.CalledProcessError) as error:
-            migrate("upgrade", "head")
+            migrate("upgrade", head)
         assert "lock timeout" in error.value.stderr
         assert "ix_conversation_turns_conversation_created_id" in error.value.stderr
     assert inspect_state(previous) == (original_indexes, original_rows)
 
-    migrate("upgrade", "head")
+    migrate("upgrade", head)
     upgraded_indexes, upgraded_rows = inspect_state(head)
     assert upgraded_rows == original_rows
     assert upgraded_indexes.keys() - original_indexes.keys() == {
@@ -149,5 +148,55 @@ def test_read_indexes_preserve_existing_data_and_order(migration_db, monkeypatch
     assert upgraded_indexes["ix_conversation_turns_conversation_created_id"].endswith("(conversation_id, created_at, id)")
     migrate("downgrade", previous)
     assert inspect_state(previous) == (original_indexes, original_rows)
-    migrate("upgrade", "head")
+    migrate("upgrade", head)
     assert inspect_state(head) == (upgraded_indexes, original_rows)
+
+
+def test_learning_schema_is_additive_and_required(migration_db):
+    from sqlalchemy import inspect
+
+    engine, migrate = migration_db
+    previous = "0013_conversation_read_indexes"
+    migrate("upgrade", previous)
+    with engine.begin() as connection:
+        before = set(inspect(connection).get_table_names())
+        uid = uuid.uuid4()
+        connection.execute(text("INSERT INTO users (id) VALUES (:id)"), {"id": uid})
+    migrate("upgrade", "0015_learning_starts")
+    with engine.connect() as connection:
+        check_schema(connection)
+        assert set(inspect(connection).get_table_names()) - before == {
+            'learning_attempts', 'learning_turns', 'learning_clerk_audio', 'learning_starts',
+        }
+        assert connection.scalar(text("SELECT id FROM users")) == uid
+    migrate("downgrade", previous)
+    with engine.connect() as connection:
+        assert set(inspect(connection).get_table_names()) == before
+        assert connection.scalar(text("SELECT id FROM users")) == uid
+
+
+def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_db):
+    from datetime import datetime, timezone
+    from app.db.models import LearningAttempt, LearningTurn, User
+
+    engine, migrate = migration_db
+    migrate("upgrade", "0015_learning_starts")
+    with sessionmaker(bind=engine).begin() as session:
+        user = User()
+        session.add(user)
+        session.flush()
+        attempt = LearningAttempt(user_id=user.id, request_id=uuid.uuid4(), lesson='cafe', definition={})
+        session.add(attempt)
+        session.flush()
+        for status in ('failed', 'discarded', 'confirm', 'evaluated'):
+            session.add(LearningTurn(
+                user_id=user.id, attempt_id=attempt.id, request_id=uuid.uuid4(), digest='synthetic',
+                hint_count=0, status=status, expires_at=datetime.now(timezone.utc),
+                transcript='synthetic order', language='en',
+            ))
+    migrate("upgrade", "0016_discard_failed_transcripts")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT status, transcript, language FROM learning_turns ORDER BY status")).all() == [
+            ('confirm', 'synthetic order', 'en'), ('discarded', None, None),
+            ('evaluated', 'synthetic order', 'en'), ('failed', None, None),
+        ]

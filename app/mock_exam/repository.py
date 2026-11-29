@@ -508,7 +508,7 @@ def cleanup_expired(audio_delete) -> int:
 
 
 def referenced_audio_paths(candidates=None) -> set[str]:
-    from app.db.models import ConversationTurn
+    from app.db.models import ConversationTurn, LearningTurn
     with session_scope() as s:
         paths = set(s.scalars(select(MockExamResponse.encrypted_audio_path).where(
             MockExamResponse.encrypted_audio_path.is_not(None),
@@ -518,4 +518,8 @@ def referenced_audio_paths(candidates=None) -> set[str]:
                 or_(ConversationTurn.input_audio_path.is_not(None), ConversationTurn.output_audio_path.is_not(None)),
                 *([or_(ConversationTurn.input_audio_path.in_(candidates), ConversationTurn.output_audio_path.in_(candidates))] if candidates is not None else []))):
             paths.update(path for path in row if path)
+        paths.update(s.scalars(select(LearningTurn.audio_path).where(
+            LearningTurn.audio_path.is_not(None),
+            *([LearningTurn.audio_path.in_(candidates)] if candidates is not None else []),
+        )))
         return paths

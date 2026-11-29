@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     SmallInteger,
     String,
@@ -41,6 +42,65 @@ class User(Base):
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class LearningAttempt(Base):
+    __tablename__ = 'learning_attempts'
+    __table_args__ = (UniqueConstraint('user_id', 'request_id'),
+                      Index('ix_learning_attempts_user_lesson', 'user_id', 'lesson', 'created_at'))
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    lesson: Mapped[str] = mapped_column(String(32))
+    definition: Mapped[dict] = mapped_column(JSONB)
+    hint_count: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LearningStart(Base):
+    __tablename__ = 'learning_starts'
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('learning_attempts.id', ondelete='CASCADE'), index=True)
+
+
+class LearningJob:
+    status: Mapped[str] = mapped_column(String(24), default='queued')
+    attempts: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LearningTurn(LearningJob, Base):
+    __tablename__ = 'learning_turns'
+    __table_args__ = (UniqueConstraint('user_id', 'request_id'),
+                      Index('ix_learning_turns_attempt_created', 'attempt_id', 'created_at'),
+                      Index('ix_learning_turns_status_expiry', 'status', 'expires_at'))
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('learning_attempts.id', ondelete='CASCADE'))
+    digest: Mapped[str] = mapped_column(String(64))
+    hint_count: Mapped[int] = mapped_column()
+    audio_path: Mapped[str | None] = mapped_column(Text)
+    transcript: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(String(16))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class LearningClerkAudio(LearningJob, Base):
+    __tablename__ = 'learning_clerk_audio'
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    line: Mapped[str] = mapped_column(Text)
+    definition_version: Mapped[int] = mapped_column()
+    wav: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
 class Conversation(Base):

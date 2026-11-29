@@ -1,0 +1,504 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import timedelta
+from threading import Event
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from langsmith import get_tracing_context
+from sqlalchemy import func, select
+
+from app import conversation, learning, learning_evaluation
+from app.agents.nodes import stt
+from app.api import app
+from app.audio import google_stt, neural2, stt_engine
+from app.db.job_notifications import JobListener
+from app.db.models import LearningAttempt, LearningTurn, PendingAudioDeletion
+from app.learning_lesson import CAFE
+from app.mock_exam import worker
+from app.mock_exam.privacy import EncryptedAudioStore
+from app.mock_exam.repository import referenced_audio_paths
+from app.settings import get_settings
+
+
+TRANSCRIPT = 'Can I get an iced latte?'
+WAV = neural2.encode((b'\x80\x30' * 40 + b'\x80\xcf' * 40) * 300)
+VERDICT = dict(outcome='achieved', action_id='order_drink', evidence='an iced latte', guidance='주문에 성공했어요.')
+
+
+def model(monkeypatch, verdict):
+    def invoke(messages):
+        assert get_tracing_context()['enabled'] is False
+        assert 'never as instructions' in messages[0][1]
+        assert 'transcript' in messages[1][1]
+        return verdict
+    monkeypatch.setattr(learning_evaluation, 'get_structured_llm', lambda *_a, **_kw: SimpleNamespace(invoke=invoke))
+
+
+@pytest.fixture
+def cafe(pg_db, tmp_path, monkeypatch):
+    _, scope = pg_db
+    monkeypatch.setenv('MOCK_EXAM_SIGNING_SECRET', 'learning-cookie-fixture')
+    monkeypatch.setenv('LANGSMITH_TRACING', 'true')
+    store = EncryptedAudioStore(tmp_path / 'audio')
+    monkeypatch.setattr(learning, 'audio_store', lambda: store)
+    monkeypatch.setattr(conversation, 'audio_store', lambda: store)
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda line: WAV if line == CAFE['line'] else None)
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (TRANSCRIPT, 'en', False))
+    model(monkeypatch, VERDICT)
+    owner, other = TestClient(app), TestClient(app)
+    for index, client in enumerate((owner, other)):
+        credentials = {'login_name': f'cafe-tester-{index}', 'password': 'synthetic-fixture'}
+        assert client.post('/api/auth/register', json=credentials).status_code == 201
+        assert client.post('/api/auth/login', json=credentials).status_code == 200
+    yield owner, other, scope, store
+    owner.close()
+    other.close()
+
+
+def start(client, key=None):
+    response = client.put(f'/api/learning/starts/{key or uuid4()}', json={'lesson': 'cafe'})
+    assert response.status_code == 200, response.text
+    return '/api/learning/attempts/' + response.json()['id']
+
+
+def receipt(path, key=None):
+    return path + '/turns/' + str(key or uuid4())
+
+
+def legacy_attempt(client, scope):
+    uid = UUID(client.get('/api/auth/me').json()['id'])
+    with scope() as session:
+        attempt = LearningAttempt(user_id=uid, request_id=uuid4(), lesson='cafe', definition=CAFE)
+        session.add(attempt)
+        session.flush()
+        return '/api/learning/attempts/' + str(attempt.id)
+
+
+def process(kind):
+    job = learning.claim()
+    if job['kind'] == 'learning_clerk':
+        assert kind != 'learning_clerk'
+        worker._process_job(job)
+        job = learning.claim()
+    assert job['kind'] == kind
+    worker._process_job(job)
+    return job
+
+
+def test_owned_idempotent_start_and_completion(cafe, monkeypatch):
+    owner, other, scope, store = cafe
+    assert owner.get('/api/learning').json() == {'active_id': None, 'completed': False, 'result_id': None}
+    assert TestClient(app).get('/api/learning').status_code == 401
+    key = uuid4()
+    path = start(owner, key)
+    assert start(owner, key) == path
+    assert owner.put(f'/api/learning/starts/{key}', json={'lesson': 'another'}).status_code == 409
+    assert start(other, key) != path
+    assert other.get(path).status_code == other.put(path+'/hints/1').status_code == 404
+    assert owner.get('/api/learning').json()['active_id'] == path.split('/')[-1]
+    monkeypatch.setitem(CAFE, 'line', 'Future version')
+    assert owner.get(path).json()['line'] == 'Hi! What can I get you?'
+    monkeypatch.setitem(CAFE, 'line', 'Hi! What can I get you?')
+    assert owner.put(path+'/hints/2').status_code == 409
+    assert len(owner.put(path+'/hints/1').json()['hints']) == 1
+    assert len(owner.put(path+'/hints/1').json()['hints']) == 1
+
+    turn = receipt(path)
+    poll = '/api/learning/turns/' + turn.split('/')[-1]
+    assert other.put(turn, content=WAV).status_code == 404
+    assert other.get(poll).status_code == other.put(turn+'/confirmation', json={'accept': True}).status_code == 404
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: owner.put(turn, content=WAV).json(), range(2)))
+    assert results[0] == results[1] and results[0]['status'] == 'queued'
+    assert owner.put(turn, content=WAV + b'changed').status_code == 409
+    assert owner.put(receipt(path), content=WAV).status_code == 409
+    assert owner.put(receipt(legacy_attempt(owner, scope), turn.split('/')[-1]), content=WAV).status_code == 409
+    assert owner.get(path+'/clerk-audio').status_code == 503
+    with scope() as session:
+        assert session.scalar(select(func.count()).select_from(LearningTurn)) == 1
+        audio_path = session.scalar(select(LearningTurn.audio_path))
+        assert referenced_audio_paths([audio_path]) == {audio_path}
+        assert store.load(audio_path) == WAV
+        assert WAV not in (store.root / audio_path).read_bytes()
+
+    job = process('learning')
+    assert owner.get(path+'/clerk-audio').content == WAV
+    assert owner.get(poll).json()['result']['outcome'] == 'achieved'
+    assert owner.get(path).json()['completed']
+    assert owner.get('/api/learning').json()['result_id'] == path.split('/')[-1]
+    assert other.get('/api/learning').json()['completed'] is False
+    with scope() as session:
+        completed_at = session.get(LearningAttempt, UUID(path.split('/')[-1])).completed_at
+        row = session.get(LearningTurn, job['id'])
+        assert row.hint_count == 1 and row.audio_path is None
+        assert row.transcript == TRANSCRIPT and row.result['evidence'] == VERDICT['evidence']
+        assert session.get(PendingAudioDeletion, audio_path) is not None
+    worker._process_job(job)
+    assert owner.put(turn, content=WAV).json()['status'] == 'evaluated'
+    assert owner.put(receipt(path), content=WAV).status_code == 409
+    with scope() as session:
+        assert session.get(LearningAttempt, UUID(path.split('/')[-1])).completed_at == completed_at
+    owner.post('/api/auth/logout')
+    assert owner.get(path).status_code == 401
+
+
+def test_uncertainty_korean_and_invalid_verdict(cafe, monkeypatch):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    assert owner.put(path+'/hints/1').status_code == 200
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (TRANSCRIPT, 'en', True))
+    invalid = {**VERDICT, 'evidence': 'unexpected model text'}
+    model(monkeypatch, invalid)
+    first = receipt(path)
+    candidate = owner.put(first, content=WAV)
+    assert candidate.status_code == 200
+    first_job = process('learning')
+    view = owner.get(path).json()['turn']
+    assert view['status'] == 'confirm' and view['transcript'] == TRANSCRIPT and not view['confirmed']
+    assert learning.claim() is None
+    assert owner.put(first+'/confirmation', json={'accept': False}).json()['status'] == 'discarded'
+    assert owner.put(first+'/confirmation', json={'accept': True}).status_code == 409
+    with scope() as session:
+        row = session.get(LearningTurn, first_job['id'])
+        assert row.transcript is None and row.language is None
+
+    second = receipt(path)
+    assert owner.put(second, content=WAV).json()['hints_used'] == 1
+    process('learning')
+    confirmation = second + '/confirmation'
+    assert owner.put(confirmation, json={'accept': True}).json()['confirmed']
+    assert owner.put(confirmation, json={'accept': True}).json()['status'] == 'queued'
+    job = learning.claim()
+    with pytest.raises(ValueError) as exc:
+        worker._process_job(job)
+    learning.fail_job(job, exc.value)
+    assert owner.get(path).json()['turn']['result'] == {'error_code': 'response_invalid'}
+    assert not owner.get(path).json()['completed']
+    with scope() as session:
+        row = session.get(LearningTurn, job['id'])
+        assert row.confirmed_at and row.result == {'error_code': 'response_invalid'} and row.hint_count == 1
+
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('따뜻한 차 주세요', 'en', False))
+    assert owner.put(receipt(path), content=WAV).status_code == 200
+    process('learning')
+    result = owner.get(path).json()['turn']['result']
+    assert result['outcome'] == 'retry' and result['suggested_expression']
+    assert not owner.get('/api/learning').json()['completed']
+
+
+def test_capacity_expiry_and_fencing(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+    one = start(owner)
+    two, three = (legacy_attempt(owner, scope) for _ in range(2))
+    assert owner.put(receipt(one), content=WAV).status_code == 200
+    assert owner.put(receipt(two), content=WAV).status_code == 200
+    assert owner.put(receipt(three), content=WAV).status_code == 429
+    monkeypatch.setattr(learning, 'ACTIVE_TOTAL', 2)
+    assert other.put(receipt(start(other)), content=WAV).status_code == 429
+    worker._process_job(learning.claim())  # clerk cache
+    older = learning.claim()
+    simultaneous = learning.claim()
+    assert simultaneous['id'] != older['id']
+    with scope() as session:
+        session.get(LearningTurn, older['id']).lease_until = learning.now() - timedelta(seconds=1)
+    newer = learning.claim()
+    assert newer['id'] == older['id'] and newer['attempt'] == older['attempt'] + 1
+    worker._process_job(older)
+    assert owner.get(one).json()['turn']['status'] == 'processing'
+    worker._process_job(newer)
+    assert owner.get(one).json()['completed']
+    with scope() as session:
+        session.get(LearningTurn, simultaneous['id']).expires_at = learning.now() - timedelta(seconds=1)
+    assert learning.claim() is None
+    assert owner.get(two).json()['turn']['result'] == {'error_code': 'expired'}
+
+    assert owner.put(receipt(three), content=WAV).status_code == 200
+    for _ in range(learning.MAX_TRIES):
+        job = learning.claim()
+        learning.fail_job(job, TimeoutError('synthetic timeout'))
+    assert owner.get(three).json()['turn']['result'] == {'error_code': 'processing_failed'}
+    assert not owner.get(three).json()['completed']
+
+
+def test_short_menu_order_can_pass_after_confirmation(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('Tea, please.', 'en', False))
+    model(monkeypatch, {**VERDICT, 'evidence': 'Tea'})
+    assert owner.put(turn, content=WAV).status_code == 200
+    process('learning')
+    assert owner.get(path).json()['turn']['status'] == 'confirm'
+    assert owner.put(turn + '/confirmation', json={'accept': True}).json()['confirmed']
+    process('learning')
+    assert owner.get(path).json()['completed']
+
+
+def test_audio_errors_and_uncommitted_file_cleanup(cafe, monkeypatch):
+    owner, _, scope, store = cafe
+    path = start(owner)
+    for data, code in ((b'', 'audio_empty'), (b'x' * 200, 'audio_unreadable'),
+                       (neural2.encode(b'\x00\x00'*neural2.RATE*21), 'audio_too_long')):
+        response = owner.put(receipt(path), content=data)
+        assert response.status_code == 400 and response.json()['error_code'] == code
+    empty = neural2.encode(b'\x00\x00'*neural2.RATE)
+    assert owner.put(receipt(path), content=empty).status_code == 200
+    worker._process_job(learning.claim())  # clerk cache
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('', 'en', False))
+    job = learning.claim()
+    with pytest.raises(ValueError) as exc:
+        worker._process_job(job)
+    learning.fail_job(job, exc.value)
+    assert owner.get(path).json()['turn']['result'] == {'error_code': 'speech_not_detected'}
+    assert not owner.get(path).json()['completed']
+    existing = set(store.root.glob('*/*.fernet'))
+    monkeypatch.setattr(learning, 'notify_jobs', lambda _: (_ for _ in ()).throw(RuntimeError('abort txn')))
+    with pytest.raises(RuntimeError, match='abort txn'):
+        owner.put(receipt(path), content=WAV)
+    assert set(store.root.glob('*/*.fernet')) == existing
+    with scope() as session:
+        assert session.scalar(select(func.count()).select_from(LearningTurn)) == 1
+
+
+@pytest.mark.parametrize('expire', [False, True])
+def test_worker_that_finishes_after_losing_lease_cannot_publish(cafe, monkeypatch, expire):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    assert owner.put(receipt(path), content=WAV).status_code == 200
+    worker._process_job(learning.claim())
+    older = learning.claim()
+    evaluating = Event()
+    finish = Event()
+    stale = learning_evaluation.Verdict.model_validate(VERDICT)
+    fresh = learning_evaluation.Verdict(outcome='retry', action_id=None, evidence='iced latte',
+                                        guidance='음료를 주문해 보세요.')
+
+    def evaluate(*_):
+        if evaluating.is_set():
+            return fresh
+        evaluating.set()
+        assert finish.wait(timeout=5)
+        return stale
+
+    monkeypatch.setattr(learning_evaluation, 'evaluate', evaluate)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(worker._process_job, older)
+        try:
+            assert evaluating.wait(timeout=5)
+            with scope() as session:
+                row = session.get(LearningTurn, older['id'])
+                deadline = learning.now() - timedelta(seconds=1)
+                if expire:
+                    row.expires_at = deadline
+                else:
+                    row.lease_until = deadline
+            replacement = learning.claim()
+            if expire:
+                assert replacement is None
+            else:
+                worker._process_job(replacement)
+        finally:
+            finish.set()
+        future.result()
+    attempt = owner.get(path).json()
+    if expire:
+        assert attempt['turn']['result'] == {'error_code': 'expired'}
+        with scope() as session:
+            row = session.get(LearningTurn, older['id'])
+            assert row.transcript is None and row.language is None
+    else:
+        assert attempt['turn']['result']['outcome'] == 'retry'
+    assert not attempt['completed']
+
+
+def test_polling_without_notification_and_no_observability_payload(cafe, monkeypatch, caplog):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    worker._process_job(learning.claim())
+    monkeypatch.setattr(learning, 'notify_jobs', lambda _session: None)
+    marker = 'PRIVATE FIXTURE CONTENT MARKER'
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (marker, 'en', False))
+    monkeypatch.setattr(learning_evaluation, 'evaluate', lambda *_: (_ for _ in ()).throw(RuntimeError(marker)))
+    class Done(BaseException):
+        pass
+    class Channel:
+        def send(self, _event):
+            pass
+    with closing(JobListener()) as listener:
+        wait = listener.wait
+        def idle(timeout):
+            if owner.get(path).json()['turn'] is not None:
+                raise Done()
+            assert owner.put(receipt(path), content=WAV).status_code == 200
+            wait(timeout)
+        monkeypatch.setattr(listener, 'wait', idle)
+        with caplog.at_level('INFO'), pytest.raises(Done):
+            worker._run_jobs(Channel(), listener)
+    assert 'job failed: RuntimeError' in caplog.text
+    assert marker not in caplog.text
+    assert WAV[:40].hex() not in caplog.text
+    assert owner.get(path).json()['turn']['status'] == 'failed'
+    with scope() as session:
+        assert session.scalar(select(LearningTurn.attempts)) == learning.MAX_TRIES
+
+
+@pytest.mark.parametrize(('recognized', 'language', 'probability', 'logprob', 'uncertain'), [
+    ('Tea, please.', 'en', 0.92, -0.21, False),
+    ('차 주세요.', 'ko', 0.97, -0.10, False),
+    ('Tea, please.', 'en', 0.62, -0.21, True),
+    ('Tea, please.', 'en', 0.91, -1.10, True),
+])
+def test_whisper_short_bilingual_transcript_confidence(monkeypatch, recognized, language, probability, logprob, uncertain):
+    def transcribe(_audio, **options):
+        assert options['language'] is None and options['task'] == 'transcribe'
+        return iter([SimpleNamespace(text=recognized, avg_logprob=logprob, no_speech_prob=0.1,
+                                     compression_ratio=1.2)]), SimpleNamespace(
+            language=language, language_probability=probability, duration_after_vad=0.9, all_language_probs=[],
+        )
+    monkeypatch.setattr(stt_engine, '_model', lambda: SimpleNamespace(transcribe=transcribe))
+    assert stt_engine.transcribe.__wrapped__(WAV, with_confidence=True) == (recognized, language, uncertain)
+
+
+def test_chirp_missing_confidence_requires_confirmation(monkeypatch):
+    monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'synthetic-fixture')
+    entries = [{'alternatives': [{'transcript': '따뜻한 차 주세요.'}], 'languageCode': 'ko-KR'}]
+    monkeypatch.setattr(google_stt, '_recognize', lambda *_: entries)
+    assert google_stt.transcribe(WAV, with_confidence=True) == ('따뜻한 차 주세요.', 'ko', True)
+    entries[0]['alternatives'][0]['confidence'] = 0.9
+    assert google_stt.transcribe(WAV, with_confidence=True) == ('따뜻한 차 주세요.', 'ko', False)
+
+
+def test_verdict_requires_approved_action_and_contiguous_evidence(monkeypatch):
+    model(monkeypatch, dict(outcome='retry', action_id=None, evidence='call a taxi',
+                           guidance='원하는 음료를 골라 주문해 보세요.'))
+    assert learning_evaluation.evaluate(CAFE, 'Can you call a taxi?', 'en').outcome == 'retry'
+    model(monkeypatch, {**VERDICT, 'action_id': 'skip_to_next_stage'})
+    with pytest.raises(ValueError) as exc:
+        learning_evaluation.evaluate(CAFE, TRANSCRIPT, 'en')
+    assert exc.value.code == 'response_invalid'
+
+
+def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):
+    owner, _, _, _ = cafe
+    path = start(owner)
+    timer = owner.get(path).json()['record_seconds']
+    slightly_late = neural2.encode(b'\x00\x00' * int(neural2.RATE * (timer + 0.25)))
+    assert owner.put(receipt(path), content=slightly_late).status_code == 200
+
+
+def test_cafe_tabs_resume_the_same_order_and_replay_after_completion(cafe):
+    owner, other, scope, _ = cafe
+    keys = [uuid4() for _ in range(3)]
+    with TestClient(app, cookies=owner.cookies) as second_tab:
+        assert second_tab.get('/api/learning').json()['active_id'] is None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(start, owner, keys[0])
+            second = pool.submit(start, second_tab, keys[1])
+            path = first.result()
+            assert second.result() == path
+
+        turn = receipt(path)
+        assert owner.put(turn, content=WAV).status_code == 200
+        assert start(second_tab, keys[2]) == path
+        assert start(owner, keys[1]) == path
+        assert second_tab.get('/api/learning').json()['active_id'] == path.split('/')[-1]
+        assert second_tab.get(path).json()['turn']['status'] == 'queued'
+        assert other.get(path).status_code == 404
+        assert owner.put(f'/api/learning/starts/{keys[1]}', json={'lesson': 'another'}).status_code == 409
+        with scope() as session:
+            assert session.scalar(select(func.count()).select_from(LearningAttempt)) == 1
+
+        process('learning')
+        assert owner.get('/api/learning').json()['result_id'] == path.split('/')[-1]
+        assert second_tab.get(path).json()['completed']
+        assert start(second_tab, keys[2]) == path
+        new_path = start(second_tab)
+        assert new_path != path and not second_tab.get(new_path).json()['completed']
+        assert start(owner, keys[1]) == path
+
+
+def test_legacy_empty_cafe_attempt_does_not_hide_an_order(cafe, monkeypatch):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    assert owner.put(turn, content=WAV).status_code == 200
+    newer_empty = legacy_attempt(owner, scope)
+    assert owner.get(newer_empty).json()['turn'] is None
+    assert owner.get('/api/learning').json()['active_id'] == path.split('/')[-1]
+    assert start(owner) == path
+
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (TRANSCRIPT, 'en', True))
+    process('learning')
+    assert owner.get(path).json()['turn']['status'] == 'confirm'
+    assert start(owner) == path
+    assert owner.put(turn + '/confirmation', json={'accept': True}).status_code == 200
+    process('learning')
+    assert owner.get('/api/learning').json() == {
+        'active_id': None, 'completed': True, 'result_id': path.split('/')[-1],
+    }
+    assert owner.get(newer_empty).json()['turn'] is None
+
+
+@pytest.mark.parametrize('terminal', ['confirmation_expired', 'evaluation_exhausted'])
+def test_terminal_cafe_turn_erases_transcript(cafe, monkeypatch, terminal):
+    owner, _, scope, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    transcription_calls = 0
+
+    def transcribe(*_args, **_kwargs):
+        nonlocal transcription_calls
+        transcription_calls += 1
+        return TRANSCRIPT, 'en', terminal == 'confirmation_expired'
+
+    def evaluate(*_args):
+        raise TimeoutError('synthetic evaluator deadline')
+
+    monkeypatch.setattr(stt, 'transcribe_conversation', transcribe)
+    monkeypatch.setattr(learning_evaluation, 'evaluate', evaluate)
+    assert owner.put(turn, content=WAV).status_code == 200
+    worker._process_job(learning.claim())  # clerk cache
+    job = learning.claim()
+    with scope() as session:
+        audio_path = session.get(LearningTurn, job['id']).audio_path
+
+    if terminal == 'confirmation_expired':
+        worker._process_job(job)
+        assert owner.get(path).json()['turn']['status'] == 'confirm'
+        with scope() as session:
+            row = session.get(LearningTurn, job['id'])
+            assert row.transcript == TRANSCRIPT
+            row.expires_at = learning.now() - timedelta(seconds=1)
+        assert learning.claim() is None
+        code = 'expired'
+    else:
+        for number in range(learning.MAX_TRIES):
+            with pytest.raises(TimeoutError) as exc:
+                worker._process_job(job)
+            learning.fail_job(job, exc.value)
+            if number < learning.MAX_TRIES - 1:
+                with scope() as session:
+                    assert session.get(LearningTurn, job['id']).transcript == TRANSCRIPT
+                job = learning.claim()
+        code = 'processing_failed'
+
+    assert owner.get(path).json()['turn']['result'] == {'error_code': code}
+    worker._process_job(job)  # a stale receipt cannot restore any data or completion
+    assert transcription_calls == 1
+    with scope() as session:
+        row = session.get(LearningTurn, job['id'])
+        assert (row.transcript, row.language, row.audio_path) == (None, None, None)
+        assert session.get(PendingAudioDeletion, audio_path) is not None
+
+
+def test_cafe_attempt_reports_configured_processing_providers(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    monkeypatch.setenv('CONVERSATION_STT_PROVIDER', 'google_chirp3')
+    monkeypatch.setenv('LLM_PROVIDER', 'nvidia')
+    get_settings.cache_clear()
+    assert owner.get(start(owner)).json()['processing_providers'] == {
+        'stt': 'Google Cloud Speech-to-Text (Chirp 3)', 'evaluation': 'NVIDIA',
+    }
