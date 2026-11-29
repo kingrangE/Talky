@@ -80,7 +80,7 @@ def public_turn(turn, attempt):
             result['guidance'] = scene(attempt.definition)['goal']
     return {
         'id': turn.request_id, 'status': status,
-        'transcript': turn.transcript if status in ('confirm', 'evaluated') else None,
+        'transcript': turn.transcript if status in (*WORK, 'confirm', 'evaluated') else None,
         'confirmed': turn.confirmed_at is not None, 'hints_used': turn.hint_count,
         'followup': turn.followup,
         'question_id': turn.question_id,
@@ -458,7 +458,7 @@ def clerk_audio(uid, aid, followup=False, question=None):
         return None
 
 
-def submit(uid, aid, rid, data, followup=False, question=None):
+def submit(uid, aid, rid, data, followup=False, question=None, *, review_transcript=False):
     digest = sha256(data).hexdigest()
     with session_scope() as session:
         attempt = owned(session, uid, aid)
@@ -499,7 +499,7 @@ def submit(uid, aid, rid, data, followup=False, question=None):
             if attempt.review_card_id is not None:
                 queued = learning_review.QUEUE_PREFIX + 'queued'
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
-                                status=queued, question_id=question,
+                                status=queued, question_id=question, review_transcript=review_transcript,
                                 audio_path=path, hint_count=0 if followup else attempt.hint_count,
                                 expires_at=now() + TURN_LIFETIME)
             session.add(turn)
@@ -540,19 +540,29 @@ def discard_recording(session, turn):
     turn.transcript = turn.language = None
 
 
-def confirm(uid, aid, rid, accept):
+def confirm(uid, aid, rid, accept, transcript=None):
+    if transcript is not None:
+        transcript = transcript.strip()
+        if not accept or not transcript or len(transcript) > min(4000, get_settings().MAX_USER_TEXT_CHARS):
+            raise HTTPException(422, '수정한 문장을 확인해 주세요.')
     with session_scope() as session:
         attempt = owned(session, uid, aid, lock=True)
         turn = turn_for(session, uid, rid, lock=True)
         if turn is None or turn.attempt_id != aid:
             raise missing()
         if (accept and turn.confirmed_at) or (not accept and turn.status == terminal_status(turn, 'discarded')):
+            if transcript is not None and turn.transcript is not None and turn.transcript != transcript:
+                raise HTTPException(409, '다른 문장이 이미 평가에 제출됐어요.')
             return public_turn(turn, attempt)
         require_question(attempt, turn.question_id)
         closed = attempt.followup_skipped_at if turn.followup else attempt.completed_at
         if closed or turn.status != active_status(turn, 'confirm') or turn.expires_at <= now():
             raise HTTPException(409, '이 녹음은 더 이상 확인할 수 없어요. 다시 녹음해 주세요.')
         if accept:
+            if transcript is not None:
+                from app.agents.nodes.stt import _has_hangul
+                turn.transcript = transcript
+                turn.language = 'ko' if _has_hangul(transcript) else 'en'
             turn.status = active_status(turn, 'queued')
             turn.confirmed_at = now()
             turn.expires_at = turn.confirmed_at + TURN_LIFETIME
@@ -743,7 +753,7 @@ def process_turn(job):
             row.language = language
             release_audio(session, row)
             # A brief drink name has too little context to trust recognizer confidence alone.
-            if uncertain or len(transcript.split()) <= 2:
+            if row.review_transcript or uncertain or len(transcript.split()) <= 2:
                 row.status = active_status(row, 'confirm')
                 row.lease_until = None
                 return

@@ -225,6 +225,42 @@ def test_capacity_expiry_and_fencing(cafe, monkeypatch):
     assert not owner.get(three).json()['completed']
 
 
+def test_confident_transcript_can_be_corrected_before_evaluation(cafe, monkeypatch):
+    owner, other, _, _ = cafe
+    path = start(owner)
+    turn = receipt(path)
+    poll = '/api/learning/turns/' + turn.rsplit('/', 1)[-1]
+    confirmation = turn + '/confirmation'
+    corrected = 'Could I have an iced latte?'
+    calls = []
+    monkeypatch.setattr(stt, 'transcribe_conversation',
+                        lambda *_a, **_kw: (calls.append('stt') or '아이스 라테 주세요', 'ko', False))
+
+    def evaluate(definition, transcript, language):
+        calls.append(('evaluate', transcript, language))
+        assert owner.get(poll).json()['transcript'] == corrected
+        return learning_evaluation.Verdict(**VERDICT)
+
+    monkeypatch.setattr(learning_evaluation, 'evaluate', evaluate)
+    assert owner.put(turn + '?review_transcript=true', content=WAV).status_code == 200
+    process('learning')
+    view = owner.get(poll).json()
+    assert (view['status'], view['transcript']) == ('confirm', '아이스 라테 주세요')
+    assert calls == ['stt'] and learning.claim() is None
+
+    edited = {'accept': True, 'transcript': '  ' + corrected + '  '}
+    assert other.put(confirmation, json=edited).status_code == 404
+    assert owner.put(confirmation, json={'accept': True, 'transcript': '  '}).status_code == 422
+    assert owner.put(confirmation, json=edited).json()['transcript'] == corrected
+    assert owner.put(confirmation, json=edited).json()['status'] == 'queued'
+    assert owner.put(confirmation, json={'accept': True, 'transcript': 'Different text'}).status_code == 409
+    process('learning')
+    assert calls == ['stt', ('evaluate', corrected, 'en')]
+    detail = owner.get(path).json()
+    assert detail['completion'] == 'independent'
+    assert detail['turn']['hints_used'] == 0
+
+
 def test_short_menu_order_can_pass_after_confirmation(cafe, monkeypatch):
     owner, _, _, _ = cafe
     path = start(owner)

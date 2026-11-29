@@ -12,7 +12,7 @@ const catalogUnavailable = '회화 학습을 연결하고 있어요. 잠시 후 
 const variants = { help: '도움', basic: '기본', challenge: '도전' };
 const messages = {
   queued: '녹음을 받았어요. 처리 순서를 기다리고 있어요.',
-  processing: '녹음을 확인하고 있어요.',
+  processing: '음성을 인식하고 있어요.',
   discarded: '새로 녹음해 주세요.',
 };
 const failures = {
@@ -27,6 +27,31 @@ const questionQuery = id => id ? `?question=${encodeURIComponent(id)}` : '';
 
 function learningApi(signal, path, options = {}, timeout = 8000) {
   return withDeadline(signal, timeout, requestSignal => api(path, { ...options, signal: requestSignal }));
+}
+
+function TranscriptConfirmation({ transcript, busy, onConfirm }) {
+  const [draft, setDraft] = useState(null);
+  const editing = draft !== null;
+  const value = editing ? draft.trim() : transcript;
+  const unsupported = /\p{L}/u.test(value) && !/[\p{Script=Latin}\p{Script=Hangul}]/u.test(value);
+  return <div className="learn-hint">
+    <p>{unsupported ? '한국어 또는 영어로 인식하지 못했어요. 문장을 수정하거나 다시 녹음해 주세요.'
+      : '이렇게 들렸어요. 맞게 들렸나요?'}</p>
+    {editing ? <label className="learn-transcript-editor">
+      수정할 문장
+      <textarea rows={3} maxLength={4000} value={draft} disabled={busy}
+        onChange={event => setDraft(event.target.value)}/>
+    </label> : <p lang={unsupported ? 'und' : /[가-힣]/.test(transcript) ? 'ko' : 'en'}>{transcript}</p>}
+    <div className="learn-actions">
+      <button className="learn-secondary" disabled={busy} onClick={() => onConfirm(false)}>다시 녹음</button>
+      {editing ? <button className="learn-secondary" disabled={busy} onClick={() => setDraft(null)}>수정 취소</button>
+        : <button className="learn-secondary" disabled={busy} onClick={() => setDraft(transcript)}>텍스트 수정</button>}
+      <button className="learn-action" disabled={busy || !value || unsupported}
+        onClick={() => onConfirm(true, editing ? value : undefined)}>
+        {editing ? '수정한 문장으로 평가' : '맞아요!'}
+      </button>
+    </div>
+  </div>;
 }
 
 export default function Learning({ attemptId, onNavigate, onCards, reviewCardId }) {
@@ -121,6 +146,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     const controller = new AbortController();
     const { signal } = controller;
     let timer;
+    const delay = turn.status === 'confirm' ? 5000 : pending.has(turn.status) && !turn.transcript ? 400 : 1000;
     async function poll() {
       try {
         const next = awaitingResult ? turn : await learningApi(signal, `/learning/turns/${turn.id}`);
@@ -135,12 +161,12 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       } catch (err) {
         if (!signal.aborted && !unavailable(err)) setPollError(err.message);
       } finally {
-        if (!signal.aborted) timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 1000);
+        if (!signal.aborted) timer = setTimeout(poll, delay);
       }
     }
-    timer = setTimeout(poll, turn.status === 'confirm' ? 5000 : 700);
+    timer = setTimeout(poll, delay);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [turn?.id, turn?.status, awaitingResult, attemptPath, followupOpen, catalogAttempt, data?.question_id]);
+  }, [turn?.id, turn?.status, Boolean(turn?.transcript), awaitingResult, attemptPath, followupOpen, catalogAttempt, data?.question_id]);
 
   async function run(action) {
     const signal = scope.current.signal;
@@ -273,7 +299,10 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   function submit() {
     return run(async signal => {
       try {
-        const path = `${attemptPath}/turns/${clip.id}${followupOpen ? '?followup=true' : questionQuery(clip.question)}`;
+        const params = new URLSearchParams({ review_transcript: 'true' });
+        if (followupOpen) params.set('followup', 'true');
+        else if (clip.question) params.set('question', clip.question);
+        const path = `${attemptPath}/turns/${clip.id}?${params}`;
         const next = await learningApi(signal, path, { method: 'PUT', body: clip.blob }, 30000);
         if (!signal.aborted) {
           requireTurn(next);
@@ -296,9 +325,9 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     });
   }
 
-  function confirm(accept) {
+  function confirm(accept, transcript) {
     return run(async signal => {
-      const next = await learningApi(signal, `${attemptPath}/turns/${turn.id}/confirmation`, json('PUT', { accept }));
+      const next = await learningApi(signal, `${attemptPath}/turns/${turn.id}/confirmation`, json('PUT', { accept, transcript }));
       if (!signal.aborted) {
         requireTurn(next);
         setPollError('');
@@ -323,6 +352,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     : recording === 'recording' ? '녹음 중이에요.' : recording === 'finishing' ? '녹음을 준비하고 있어요.'
     : clip ? '녹음이 준비됐어요.' : turn?.status === 'failed'
       ? failures[turn.result?.error_code] || '녹음을 처리하지 못했어요. 다시 녹음해 주세요.'
+      : pending.has(turn?.status) && turn.transcript ? '답변을 평가하고 있어요.'
       : turn?.result?.guidance || messages[turn?.status];
   const current = data?.route?.find(lesson => lesson.lesson_id === data.next_lesson);
   const stage = data?.stage_completion;
@@ -372,13 +402,11 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     </button>
   </div>;
   const turnFeedback = <>
-    {turn?.status === "confirm" && <div className="learn-hint">
-      <p>이렇게 들렸어요. 맞게 들렸나요?</p>
-      <p lang={/[가-힣]/.test(turn.transcript) ? "ko" : "en"}>{turn.transcript}</p>
-      <div className="learn-actions">
-        <button className="learn-secondary" disabled={busy} onClick={() => confirm(false)}>재녹음</button>
-        <button className="learn-secondary" disabled={busy} onClick={() => confirm(true)}>전사 확인</button>
-      </div>
+    {turn?.status === 'confirm' && <TranscriptConfirmation key={turn.id} transcript={turn.transcript}
+      busy={busy} onConfirm={confirm}/>}
+    {pending.has(turn?.status) && turn.transcript && <div className="learn-hint">
+      <strong>이번 답변</strong>
+      <p lang={/[가-힣]/.test(turn.transcript) ? 'ko' : 'en'}>{turn.transcript}</p>
     </div>}
     {turn?.status === "evaluated" && turn.result?.suggested_expression &&
       <details className="learn-hint" key={turn.id}>

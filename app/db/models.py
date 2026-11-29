@@ -137,6 +137,7 @@ class LearningTurn(LearningJob, Base):
     attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('learning_attempts.id', ondelete='CASCADE'))
     digest: Mapped[str] = mapped_column(String(64))
     hint_count: Mapped[int] = mapped_column()
+    review_transcript: Mapped[bool] = mapped_column(Boolean, server_default=false())
     followup: Mapped[bool] = mapped_column(Boolean, server_default=false())
     question_id: Mapped[str | None] = mapped_column(String(16))
     audio_path: Mapped[str | None] = mapped_column(Text)

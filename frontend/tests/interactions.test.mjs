@@ -724,7 +724,7 @@ test('cafe upload timeout preserves the accepted recording ID and polling recove
     await advance(1000);
     assert.equal(polls, 2);
     assert.equal(document.querySelector('.learning [role=alert]'), null);
-    assert.match(document.querySelector('.learning [role=status]').textContent, /녹음을 확인/);
+    assert.match(document.querySelector('.learning [role=status]').textContent, /음성을 인식/);
   } finally { history.replaceState({}, '', '/'); }
 });
 
@@ -766,6 +766,51 @@ test('submitting a cafe recording keeps the sentence starter closed until reques
     await React.act(async () => suggestion.querySelector('summary').click());
     assert.equal(suggestion.open, true);
     assert.equal(suggestion.querySelector('[lang=en]').textContent, expression);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('learning polls at 400ms then allows editing a transcript before assessment', async t => {
+  const id = 'transcript-turn';
+  const requests = [];
+  const original = 'เกิดอะไรขึ้น';
+  const corrected = 'I would like iced tea.';
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView, turn: { id, status: 'processing' } });
+    if (url === '/api/learning') return response({ active_id: 'fixture' });
+    requests.push([url, options]);
+    if (url.endsWith('/confirmation')) return response({ id, status: 'queued', transcript: corrected });
+    return response({ id, status: 'confirm', transcript: original });
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await React.act(async () => root.render(React.createElement(App)));
+    await React.act(async () => t.mock.timers.tick(399));
+    assert.equal(requests.length, 0);
+    await React.act(async () => t.mock.timers.tick(1));
+    assert.equal(requests.length, 1);
+    assert.match(document.querySelector('.learning').textContent, /เกิดอะไรขึ้น/);
+    assert.match(document.querySelector('.learning').textContent, /한국어 또는 영어로 인식하지 못했어요/);
+    assert.equal(cafeButton('맞아요!').disabled, true);
+    assert.ok(cafeButton('다시 녹음'));
+    await React.act(async () => cafeButton('텍스트 수정').click());
+    const editor = document.querySelector('.learning textarea');
+    assert.equal(editor.value, original);
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(editor, corrected);
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await React.act(async () => cafeButton('수정한 문장으로 평가').click());
+    assert.deepEqual(JSON.parse(requests.at(-1)[1].body), { accept: true, transcript: corrected });
+    assert.match(document.querySelector('.learning [role=status]').textContent, /답변을 평가/);
+    assert.match(document.querySelector('.learning').textContent, /I would like iced tea/);
+    const count = requests.length;
+    await React.act(async () => t.mock.timers.tick(999));
+    assert.equal(requests.length, count);
+    await React.act(async () => t.mock.timers.tick(1));
+    assert.equal(requests.length, count + 1);
   } finally { history.replaceState({}, '', '/'); }
 });
 
@@ -857,7 +902,7 @@ for (const followup of [false, true]) test(`catalog ${followup ? 'follow-up' : '
     await React.act(async () => t.mock.timers.tick(1000));
     assert.equal(polls, 2);
     assert.equal(document.querySelector('.learning [role=alert]'), null);
-    assert.ok(cafeButton('전사 확인'));
+    assert.equal(cafeButton('맞아요!').disabled, false);
   } finally { history.replaceState({}, '', '/'); }
 });
 

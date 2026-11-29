@@ -21,6 +21,7 @@ class Start(BaseModel):
 
 class Confirmation(BaseModel):
     accept: StrictBool
+    transcript: str | None = Field(default=None, max_length=4000)
 
 
 class VariantChoice(BaseModel):
@@ -100,8 +101,9 @@ def clerk_audio(aid: UUID, followup: bool = False, question: str | None = None, 
 
 @router.put('/attempts/{aid}/turns/{rid}')
 async def submit(aid: UUID, rid: UUID, request: Request, followup: bool = False, question: str | None = None,
-                 uid: str = Depends(user_id)):
-    return await run_in_threadpool(learning.submit, UUID(uid), aid, rid, await request.body(), followup, question)
+                 review_transcript: bool = False, uid: str = Depends(user_id)):
+    return await run_in_threadpool(learning.submit, UUID(uid), aid, rid, await request.body(), followup, question,
+                                   review_transcript=review_transcript)
 
 
 @router.put('/attempts/{aid}/followup/skip')
@@ -111,7 +113,7 @@ def skip_followup(aid: UUID, uid: str = Depends(user_id)):
 
 @router.put('/attempts/{aid}/turns/{rid}/confirmation')
 def confirm(aid: UUID, rid: UUID, body: Confirmation, uid: str = Depends(user_id)):
-    return learning.confirm(UUID(uid), aid, rid, body.accept)
+    return learning.confirm(UUID(uid), aid, rid, body.accept, body.transcript)
 
 
 @router.get('/turns/{rid}')
