@@ -819,3 +819,39 @@ for (const followup of [false, true]) test(`catalog ${followup ? 'follow-up' : '
     assert.ok(cafeButton('전사 확인'));
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('stage two keeps question identity and replaces the answered question after polling', async t => {
+  history.replaceState({}, '', '/?learning=1&lesson=cafe-stage-two-fixture');
+  const path = '/api/learning/attempts/cafe-stage-two-fixture';
+  const initial = { ...cafeView, lesson_id: 'cafe-stage-two', variant: 'challenge', question_id: 'both',
+    line: 'What size, and is that for here or to go?', turn: { id: 'stage-two-turn', status: 'queued', question_id: 'both' } };
+  let polls = 0;
+  globalThis.fetch = async url => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === path) return response(polls < 3 ? initial : { ...initial, question_id: 'serving', turn: null,
+      line: 'Is that for here or to go?', completed_actions: ['사이즈 전달'] });
+    if (url === '/api/learning/turns/stage-two-turn') {
+      polls++;
+      if (polls === 1) return response({ id: 'stage-two-turn', status: 'stage2_v1_confirm' });
+      if (polls === 2) return response({ id: 'stage-two-turn', status: 'confirm', question_id: 'serving', transcript: 'wrong prompt' });
+      return response({ id: 'stage-two-turn', status: 'evaluated', question_id: 'both',
+        result: { outcome: 'retry', question_changed: true } });
+    }
+    return response({}, 404);
+  };
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await React.act(async () => root.render(React.createElement(App)));
+    for (const ms of [700, 1000]) {
+      await React.act(async () => t.mock.timers.tick(ms));
+      assert.match(document.querySelector('.learning [role=alert]').textContent, /연결하고 있어요/);
+      assert.doesNotMatch(document.querySelector('.learning').textContent, /wrong prompt/);
+    }
+    await React.act(async () => t.mock.timers.tick(1000));
+    assert.equal(document.querySelector('.learn-bubble').textContent, 'Is that for here or to go?');
+    assert.match(document.querySelector('.learning').textContent, /완료 · 사이즈 전달/);
+    assert.equal(document.querySelector('.learning [role=alert]'), null);
+    assert.equal(cafeButton('말하기').disabled, false);
+  } finally { history.replaceState({}, '', '/'); }
+});

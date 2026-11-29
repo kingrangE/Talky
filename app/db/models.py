@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -48,7 +49,9 @@ class User(Base):
 class LearningAttempt(Base):
     __tablename__ = 'learning_attempts'
     __table_args__ = (UniqueConstraint('user_id', 'request_id'),
-                      Index('ix_learning_attempts_user_lesson', 'user_id', 'lesson', 'created_at'))
+                      Index('ix_learning_attempts_user_lesson', 'user_id', 'lesson', 'created_at'),
+                      Index('uq_learning_stage_two_open', 'user_id', unique=True,
+                            postgresql_where=text("lesson = 'cafe-stage-two' AND completed_at IS NULL")))
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
@@ -59,6 +62,15 @@ class LearningAttempt(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     followup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stage_two_progress: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class LearningRecommendation(Base):
+    __tablename__ = 'learning_recommendations'
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    recommendation: Mapped[dict] = mapped_column(JSONB)
+    selected: Mapped[str | None] = mapped_column(String(16))
 
 
 class LearningStart(Base):
@@ -90,6 +102,7 @@ class LearningTurn(LearningJob, Base):
     digest: Mapped[str] = mapped_column(String(64))
     hint_count: Mapped[int] = mapped_column()
     followup: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    question_id: Mapped[str | None] = mapped_column(String(16))
     audio_path: Mapped[str | None] = mapped_column(Text)
     transcript: Mapped[str | None] = mapped_column(Text)
     language: Mapped[str | None] = mapped_column(String(16))
