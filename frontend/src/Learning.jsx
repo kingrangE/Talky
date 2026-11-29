@@ -31,22 +31,42 @@ function learningApi(signal, path, options = {}, timeout = 8000) {
 
 function TranscriptConfirmation({ transcript, busy, onConfirm }) {
   const [draft, setDraft] = useState(null);
+  const editor = useRef(null);
   const editing = draft !== null;
   const value = editing ? draft.trim() : transcript;
   const unsupported = /\p{L}/u.test(value) && !/[\p{Script=Latin}\p{Script=Hangul}]/u.test(value);
+  const tooLong = editing && draft.length > 4000;
+
+  useEffect(() => {
+    if (!editing) return;
+    const element = editor.current;
+    element.focus();
+    const selection = window.getSelection();
+    selection?.collapse(element, element.childNodes.length);
+  }, [editing]);
+
+  function cancelEdit() {
+    editor.current.textContent = transcript;
+    setDraft(null);
+  }
   return <div className="learn-hint">
     <p>{unsupported ? '한국어 또는 영어로 인식하지 못했어요. 문장을 수정하거나 다시 녹음해 주세요.'
       : '이렇게 들렸어요. 맞게 들렸나요?'}</p>
-    {editing ? <label className="learn-transcript-editor">
-      수정할 문장
-      <textarea rows={3} maxLength={4000} value={draft} disabled={busy}
-        onChange={event => setDraft(event.target.value)}/>
-    </label> : <p lang={unsupported ? 'und' : /[가-힣]/.test(transcript) ? 'ko' : 'en'}>{transcript}</p>}
+    <p ref={editor} className="learn-transcript" lang={unsupported ? 'und' : /[가-힣]/.test(value) ? 'ko' : 'en'}
+      role={editing ? 'textbox' : undefined} aria-label={editing ? '수정할 문장' : undefined}
+      aria-multiline={editing ? true : undefined} aria-disabled={editing && busy ? true : undefined}
+      contentEditable={editing && !busy ? 'plaintext-only' : undefined} suppressContentEditableWarning
+      onInput={event => setDraft(event.currentTarget.innerText ?? event.currentTarget.textContent)}>
+      {transcript}
+    </p>
+    {tooLong && <p role="alert">문장을 4,000자 이하로 줄여 주세요.</p>}
     <div className="learn-actions">
-      <button className="learn-secondary" disabled={busy} onClick={() => onConfirm(false)}>다시 녹음</button>
-      {editing ? <button className="learn-secondary" disabled={busy} onClick={() => setDraft(null)}>수정 취소</button>
-        : <button className="learn-secondary" disabled={busy} onClick={() => setDraft(transcript)}>텍스트 수정</button>}
-      <button className="learn-action" disabled={busy || !value || unsupported}
+      <button className="learn-secondary" disabled={busy} onClick={() => onConfirm(false)}>다시 녹음할게요!</button>
+      <button className="learn-secondary" disabled={busy}
+        onClick={editing ? cancelEdit : () => setDraft(transcript)}>
+        {editing ? '수정 취소' : '제가 수정할게요!'}
+      </button>
+      <button className="learn-action" disabled={busy || !value || unsupported || tooLong}
         onClick={() => onConfirm(true, editing ? value : undefined)}>
         {editing ? '수정한 문장으로 평가' : '맞아요!'}
       </button>

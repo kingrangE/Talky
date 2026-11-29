@@ -794,12 +794,23 @@ test('learning polls at 400ms then allows editing a transcript before assessment
     assert.match(document.querySelector('.learning').textContent, /เกิดอะไรขึ้น/);
     assert.match(document.querySelector('.learning').textContent, /한국어 또는 영어로 인식하지 못했어요/);
     assert.equal(cafeButton('맞아요!').disabled, true);
-    assert.ok(cafeButton('다시 녹음'));
-    await React.act(async () => cafeButton('텍스트 수정').click());
-    const editor = document.querySelector('.learning textarea');
-    assert.equal(editor.value, original);
+    assert.ok(cafeButton('다시 녹음할게요!'));
+    const editor = document.querySelector('.learning .learn-transcript');
+    await React.act(async () => cafeButton('제가 수정할게요!').click());
+    assert.equal(document.activeElement, editor);
+    assert.equal(document.querySelector('.learning [role=textbox]'), editor);
+    assert.equal(editor.textContent, original);
+    assert.equal(document.querySelector('.learning textarea'), null);
     await React.act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(editor, corrected);
+      editor.textContent = corrected;
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await React.act(async () => cafeButton('수정 취소').click());
+    assert.equal(editor.textContent, original);
+    assert.equal(editor.hasAttribute('contenteditable'), false);
+    await React.act(async () => cafeButton('제가 수정할게요!').click());
+    await React.act(async () => {
+      editor.textContent = corrected;
       editor.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await React.act(async () => cafeButton('수정한 문장으로 평가').click());

@@ -108,14 +108,11 @@
   font-size: clamp(1.2rem, 3vw, 1.85rem);
 }
 .learning .learn-hint { padding: 10px 13px; margin-top: 10px; border-radius: 13px; background: #f8eee6; }
-.learning .learn-transcript-editor { display: grid; gap: 6px; }
-.learning .learn-transcript-editor textarea {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid #bcaeb8;
-  border-radius: 8px;
-  font: inherit;
-  resize: vertical;
+.learning .learn-transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
+.learning .learn-transcript[contenteditable]:focus {
+  outline: 2px solid var(--learn-plum);
+  outline-offset: 3px;
+  border-radius: 3px;
 }
 .learning .learn-error { margin-top: 12px; color: #9c392f; }
 .learning .learn-route h2 { font-size: 1.35rem; }
