@@ -728,6 +728,47 @@ test('cafe upload timeout preserves the accepted recording ID and polling recove
   } finally { history.replaceState({}, '', '/'); }
 });
 
+test('submitting a cafe recording keeps the sentence starter closed until requested', async t => {
+  const expression = 'Can I get an iced latte?';
+  const requests = [];
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+  } });
+  window.MediaRecorder = globalThis.MediaRecorder = class {
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable({ data: new Blob(['synthetic']) });
+      this.onstop();
+    }
+  };
+  try {
+    await openCafe((url, { method } = {}) => {
+      requests.push(url);
+      const id = url.split('/').at(-1);
+      if (method === 'PUT') return response({ id, status: 'queued' });
+      return response({ id, status: 'evaluated',
+        result: { outcome: 'retry', guidance: '원하는 음료를 말해 보세요.', suggested_expression: expression } });
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const label of ['말하기', '녹음 끝내기', '녹음 보내기']) {
+      await React.act(async () => cafeButton(label).click());
+    }
+    await React.act(async () => t.mock.timers.tick(700));
+    const learning = document.querySelector('.learning');
+    assert.match(learning.querySelector('[role=status]').textContent, /원하는 음료를 말해 보세요/);
+    assert.equal(requests.some(url => url.includes('/hints/')), false);
+    assert.equal(learning.querySelector('details[open]'), null);
+    const suggestion = [...learning.querySelectorAll('details')].find(item => item.textContent.includes(expression));
+    assert.ok(suggestion, 'the suggested expression must be inside a closed disclosure');
+    assert.equal(suggestion.querySelector('summary').textContent, '추천 표현 보기');
+    await React.act(async () => suggestion.querySelector('summary').click());
+    assert.equal(suggestion.open, true);
+    assert.equal(suggestion.querySelector('[lang=en]').textContent, expression);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
 for (const result of ['assisted', 'independent']) {
   test(`dessert check restores ${result} results and the skipped follow-up`, async t => {
     history.replaceState({}, '', '/?learning=1');

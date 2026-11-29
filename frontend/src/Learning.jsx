@@ -381,7 +381,10 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       </div>
     </div>}
     {turn?.status === "evaluated" && turn.result?.suggested_expression &&
-      <p className="learn-hint" lang="en">{turn.result.suggested_expression}</p>}
+      <details className="learn-hint" key={turn.id}>
+        <summary>추천 표현 보기</summary>
+        <p lang="en">{turn.result.suggested_expression}</p>
+      </details>}
     <p role="status">{feedback}</p>
   </>;
   const course = offer && <article className="learn-card learn-body learn-course">
