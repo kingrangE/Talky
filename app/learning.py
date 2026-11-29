@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import learning_stage_two as stage_two
+from app import learning_cards
 from app.audio import neural2
 from app.audio.validation import validate_audio
 from app.conversation import _discard
@@ -58,18 +59,30 @@ def turn_for(session, uid, rid, *, lock=False):
     return session.scalar(query.with_for_update() if lock else query)
 
 
-def public_turn(turn):
+def public_turn(turn, attempt):
     if turn is None:
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
     status = 'failed' if expired else turn.status.removeprefix(CATALOG_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX)
+    result = {'error_code': 'expired'} if expired else turn.result
+    if result and 'guidance' in result:
+        result = {key: value for key, value in result.items() if key != 'expression_notes'}
+        if attempt.lesson == CHECK:
+            prompt = attempt.definition['followup'] if turn.followup else attempt.definition
+            result['guidance'] = (prompt.get('success', '포장 여부를 전달했어요.')
+                                  if result.get('outcome') == 'achieved' else prompt['goal'])
+            result['suggested_expression'] = None
+        elif learning_cards.protected_example(result.get('suggested_expression')):
+            result['suggested_expression'] = None
+        if learning_cards.protected_example(result['guidance']):
+            result['guidance'] = scene(attempt.definition)['goal']
     return {
         'id': turn.request_id, 'status': status,
         'transcript': turn.transcript if status in ('confirm', 'evaluated') else None,
         'confirmed': turn.confirmed_at is not None, 'hints_used': turn.hint_count,
         'followup': turn.followup,
         'question_id': turn.question_id,
-        'result': {'error_code': 'expired'} if expired else turn.result,
+        'result': result,
     }
 
 
@@ -134,15 +147,15 @@ def public_attempt(session, attempt, *, include_offer=False):
     prompt = current_prompt(attempt, question)
     followup = None
     if completed and 'followup' in definition:
-        prompt = definition['followup']
+        followup_prompt = definition['followup']
         answer = latest_turn(session, attempt.id, followup=True)
         state = ('skipped' if attempt.followup_skipped_at else
                  'answered' if answered_followup(attempt, answer) else 'open')
-        receipt = public_turn(answer)
+        receipt = public_turn(answer, attempt)
         if state == 'open' and receipt and (receipt['result'] or {}).get('outcome') == 'achieved':
             receipt = {**receipt, 'status': 'failed', 'transcript': None,
                        'result': {'error_code': 'response_invalid'}}
-        followup = {'line': prompt['line'], 'goal': prompt['goal'], 'state': state, 'turn': receipt}
+        followup = {'line': followup_prompt['line'], 'goal': followup_prompt['goal'], 'state': state, 'turn': receipt}
     # Browser scheduling and the recorder's final frame can outlast its timer.
     settings = get_settings()
     recording_timer = max(0.5, min(MAX_RECORD_SECONDS, settings.MAX_AUDIO_SECONDS) - 1)
@@ -155,6 +168,7 @@ def public_attempt(session, attempt, *, include_offer=False):
             'goal': prompt['goal'] if question else scene(definition)['goal'],
             'line': prompt.get('line'), 'version': definition['version'],
             'hints': hints[:attempt.hint_count], 'hint_labels': [hint['label'] for hint in hints],
+            'card_sources': learning_cards.visible_sources(session, attempt, hints, last),
             'question_id': question, 'variant': definition.get('variant'),
             'completed_actions': [stage_two.ACTION_LABELS[action] for action in progress['actions']] if progress else [],
             'followup': followup, 'completion': (
@@ -163,7 +177,7 @@ def public_attempt(session, attempt, *, include_offer=False):
             'stage_completion': stage,
             'next_course': stage_two_offer(session, attempt.user_id, stage)
             if include_offer and completed and attempt.lesson in (CHECK, stage_two.LESSON) else None,
-            'turn': public_turn(last), 'record_seconds': recording_timer,
+            'turn': public_turn(last, attempt), 'record_seconds': recording_timer,
             'processing_providers': {'stt': stt[settings.CONVERSATION_STT_PROVIDER],
                                      'evaluation': evaluation[settings.LLM_PROVIDER]}}
 
@@ -414,7 +428,7 @@ def submit(uid, aid, rid, data, followup=False, question=None):
         attempt = owned(session, uid, aid)
         existing = turn_for(session, uid, rid)
         if existing is not None:
-            return replay(existing, aid, digest, followup, question)
+            return replay(existing, attempt, digest, followup, question)
         require_question(attempt, question)
     validate_audio(data, max_seconds=MAX_RECORD_SECONDS)
     path = audio_store().save(str(aid), 1, data)
@@ -426,7 +440,7 @@ def submit(uid, aid, rid, data, followup=False, question=None):
             session.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': QUEUE_LOCK})
             existing = turn_for(session, uid, rid)
             if existing is not None:
-                return replay(existing, aid, digest, followup, question)
+                return replay(existing, attempt, digest, followup, question)
             require_question(attempt, question)
             if followup:
                 require_followup(attempt)
@@ -453,7 +467,7 @@ def submit(uid, aid, rid, data, followup=False, question=None):
             session.add(turn)
             session.flush()
             notify_jobs(session)
-            result = public_turn(turn)
+            result = public_turn(turn, attempt)
         accepted = True
         return result
     finally:
@@ -461,10 +475,10 @@ def submit(uid, aid, rid, data, followup=False, question=None):
             _discard(path)
 
 
-def replay(row, aid, digest, followup, question):
-    if row.attempt_id != aid or row.digest != digest or row.followup != followup or row.question_id != question:
+def replay(row, attempt, digest, followup, question):
+    if row.attempt_id != attempt.id or row.digest != digest or row.followup != followup or row.question_id != question:
         raise HTTPException(409, '이미 다른 녹음에 사용한 요청이에요.')
-    return public_turn(row)
+    return public_turn(row, attempt)
 
 
 def status(uid, rid):
@@ -472,7 +486,7 @@ def status(uid, rid):
         turn = turn_for(session, uid, rid)
         if turn is None:
             raise missing()
-        return public_turn(turn)
+        return public_turn(turn, session.get(LearningAttempt, turn.attempt_id))
 
 
 def release_audio(session, turn):
@@ -493,7 +507,7 @@ def confirm(uid, aid, rid, accept):
         if turn is None or turn.attempt_id != aid:
             raise missing()
         if (accept and turn.confirmed_at) or (not accept and turn.status == 'discarded'):
-            return public_turn(turn)
+            return public_turn(turn, attempt)
         require_question(attempt, turn.question_id)
         closed = attempt.followup_skipped_at if turn.followup else attempt.completed_at
         if closed or turn.status != active_status(turn, 'confirm') or turn.expires_at <= now():
@@ -506,7 +520,7 @@ def confirm(uid, aid, rid, accept):
         else:
             turn.status = 'discarded'
             discard_recording(session, turn)
-        return public_turn(turn)
+        return public_turn(turn, attempt)
 
 
 def skip_followup(uid, aid):

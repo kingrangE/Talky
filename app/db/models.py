@@ -73,6 +73,19 @@ class LearningRecommendation(Base):
     selected: Mapped[str | None] = mapped_column(String(16))
 
 
+class LearningCard(Base):
+    __tablename__ = 'learning_cards'
+    __table_args__ = (UniqueConstraint('user_id', 'expression_key'),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
+    expression_key: Mapped[str] = mapped_column(Text)
+    expression: Mapped[str] = mapped_column(Text)
+    notes: Mapped[dict] = mapped_column(JSONB)
+    source: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class LearningStart(Base):
     __tablename__ = 'learning_starts'
 

@@ -889,3 +889,103 @@ test('stage two sends the displayed selection and discloses a different already 
     assert.match(document.querySelector('.learning').textContent, /난이도 도움/);
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('saving an expression keeps the source after a lost response and restores the saved state', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  const example = { label: '예문', lang: 'en', text: 'Can I get an iced latte?' };
+  const path = '/api/learning/attempts/fixture';
+  const saved = { id: 'card-1', expression: example.text };
+  const requests = [];
+  let persisted = false;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === path) return response({ ...cafeView, hints: [example], card_sources: [{ kind: 'example',
+      id: 'iced-latte', hint_index: 0, saved_id: persisted ? saved.id : null }] });
+    if (url === '/api/learning/cards' && options.method === 'POST') {
+      requests.push(JSON.parse(options.body));
+      persisted = true;
+      return requests.length === 1 ? response({ detail: '응답을 다시 확인해 주세요.' }, 503) : response(saved);
+    }
+    return response({}, 404);
+  };
+  const render = async () => React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  const save = async () => React.act(async () => { cafeButton('표현 카드로 저장').click(); await tick(); });
+  try {
+    await render();
+    await save();
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /응답을 다시/);
+    assert.equal(cafeButton('저장됨'), undefined);
+    await save();
+    assert.deepEqual(requests, Array(2).fill({ attempt_id: 'fixture', kind: 'example', source_id: 'iced-latte' }));
+    assert.equal(cafeButton('저장됨').disabled, true);
+    assert.match(document.querySelector('.learn-card-save [role=status]').textContent, /저장됨/);
+    await React.act(async () => root.render(null));
+    await render();
+    assert.equal(cafeButton('저장됨').disabled, true);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('saving one source updates another source for the same expression from the server', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  let saved = false;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView, completed: true, success: '주문했어요!',
+      hints: [{ label: '예문', lang: 'en', text: 'Can I get an iced latte?' }],
+      turn: { result: { suggested_expression: 'can i get an iced latte?' } },
+      card_sources: [{ kind: 'example', id: 'iced-latte', hint_index: 0, saved_id: saved ? 'card' : null },
+        { kind: 'feedback', id: 'feedback', saved_id: saved ? 'card' : null }] });
+    if (url === '/api/learning/cards' && options.method === 'POST') { saved = true; return response({ id: 'card' }); }
+    return response({}, 404);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await React.act(async () => { cafeButton('표현 카드로 저장').click(); await tick(); });
+    assert.deepEqual([...document.querySelectorAll('.learn-card-save button')].map(button => button.textContent),
+      ['저장됨', '저장됨']);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('card library handles load retry and a stale read during an already deleted card', async () => {
+  history.replaceState({}, '', '/?learning=1&cards=1');
+  const sample = { id: 'card-1', expression: 'An iced latte, please.', meaning: '라테 한 잔 주세요.',
+    usage: '주문할 때 써요.', situation: '카페 <img src=x onerror=alert(1)> 주문.', variation: '음료 이름을 바꿔요.',
+    source: { title: '카페에서 주문하기', kind: 'example' } };
+  let reads = 0;
+  let initial, stale, staleSignal, deletion;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/cards/card-1' && options.method === 'DELETE') return new Promise(resolve => { deletion = resolve; });
+    if (url === '/api/learning/cards') {
+      if (++reads === 1) return new Promise(resolve => { initial = resolve; });
+      if (reads === 2) return response([sample]);
+      if (reads === 3) {
+        staleSignal = options.signal;
+        return new Promise(resolve => { stale = resolve; });
+      }
+      return response([]);
+    }
+    return response({}, 404);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    assert.match(document.querySelector('.learn-library [role=status]').textContent, /불러오고 있어요/);
+    await React.act(async () => { initial(response({ detail: '카드를 잠시 읽을 수 없어요.' }, 503)); await tick(); });
+    assert.match(document.querySelector('.learn-library [role=alert]').textContent, /잠시 읽을 수 없어요/);
+    await React.act(async () => { cafeButton('다시 불러오기').click(); await tick(); });
+    await React.act(async () => document.querySelector('.learn-card-list button').click());
+    assert.equal(document.activeElement.textContent, sample.expression);
+    assert.match(document.querySelector('.learn-library dl').textContent, /<img src=x onerror=alert\(1\)>/);
+    assert.equal(document.querySelector('.learn-library img'), null);
+    await React.act(async () => window.dispatchEvent(new Event('focus')));
+    await React.act(async () => cafeButton('카드 삭제').click());
+    assert.ok(staleSignal.aborted);
+    assert.equal(cafeButton('삭제 중…').disabled, true);
+    await React.act(async () => { deletion(response({ detail: '이미 삭제됨' }, 404)); await tick(); });
+    await React.act(async () => { stale(response([sample])); await tick(); });
+    assert.match(document.querySelector('.learn-library [role=status]').textContent, /아직 저장한 표현 카드가 없어요/);
+  } finally { history.replaceState({}, '', '/'); }
+});

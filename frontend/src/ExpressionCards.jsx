@@ -1,0 +1,141 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api, json, withDeadline } from './api.js';
+
+const route = '/learning/cards';
+
+function request(signal, path, options) {
+  return withDeadline(signal, 8000, scoped => api(path, { ...options, signal: scoped }));
+}
+
+export function SaveExpression({ attemptId, source, onSaved }) {
+  const [saved, setSaved] = useState(source.saved_id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const scope = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    return () => controller.abort();
+  }, []);
+  useEffect(() => setSaved(source.saved_id), [source.saved_id]);
+
+  async function save() {
+    const { signal } = scope.current;
+    setBusy(true);
+    setError('');
+    try {
+      const card = await request(signal, route, json('POST', {
+        attempt_id: attemptId, kind: source.kind, source_id: source.id,
+      }));
+      if (!signal.aborted) {
+        setSaved(card.id);
+        onSaved();
+      }
+    } catch (err) {
+      if (!signal.aborted) setError(err.message);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  return <div className="learn-card-save">
+    <button type="button" className="learn-secondary" disabled={busy || Boolean(saved)} onClick={save}>
+      {saved ? '저장됨' : busy ? '저장 중…' : '표현 카드로 저장'}
+    </button>
+    <span className="sr-only" role="status">{saved ? '표현 카드에 저장됨' : busy ? '표현 카드 저장 중' : ''}</span>
+    {error && <p role="alert" className="learn-error">{error}</p>}
+  </div>;
+}
+
+export default function ExpressionCards({ onBack }) {
+  const [cards, setCards] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const scope = useRef(null);
+  const reading = useRef(null);
+  const removing = useRef(false);
+  const heading = useRef(null);
+  const current = cards?.find(card => card.id === selected);
+
+  async function refresh() {
+    if (removing.current) return;
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    const { signal } = controller;
+    setLoadError('');
+    try {
+      const list = await request(signal, route);
+      if (signal.aborted) return;
+      setCards(list);
+      setSelected(id => list.some(card => card.id === id) ? id : null);
+    } catch (err) {
+      if (!signal.aborted) setLoadError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      reading.current?.abort();
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => { heading.current?.focus(); }, [current?.id]);
+
+  async function remove(card) {
+    if (removing.current) return;
+    const { signal } = scope.current;
+    removing.current = true;
+    reading.current?.abort();
+    setBusy(true);
+    setDeleteError('');
+    try {
+      await request(signal, `${route}/${card.id}`, { method: 'DELETE' });
+      if (!signal.aborted) setCards(list => list.filter(item => item.id !== card.id));
+    } catch (err) {
+      if (!signal.aborted) {
+        if (err.status === 404) setCards(list => list.filter(item => item.id !== card.id));
+        else setDeleteError(err.message);
+      }
+    } finally {
+      removing.current = false;
+      if (!signal.aborted) {
+        setBusy(false);
+        void refresh();
+      }
+    }
+  }
+
+  return <section className="learning learn-library">
+    <button className="learn-back" onClick={onBack}>‹ 회화 학습</button>
+    <h1 ref={!current ? heading : null} className="learn-title" tabIndex={-1}>내 표현 카드</h1>
+    {!cards && !loadError && <p role="status">표현 카드를 불러오고 있어요…</p>}
+    {loadError && <div role="alert"><p className="learn-error">{loadError}</p>
+      <button className="learn-secondary" disabled={busy} onClick={refresh}>다시 불러오기</button></div>}
+    {deleteError && <p role="alert" className="learn-error">{deleteError}</p>}
+    {current ? <article className="learn-card learn-body">
+      <button className="learn-back" disabled={busy} onClick={() => { setSelected(null); setDeleteError(''); }}>‹ 카드 목록</button>
+      <h2 ref={heading} tabIndex={-1} lang="en">{current.expression}</h2>
+      <dl>
+        <dt>한국어 뜻</dt><dd>{current.meaning}</dd>
+        <dt>언제 써요?</dt><dd>{current.usage}</dd>
+        <dt>상황</dt><dd>{current.situation}</dd>
+        <dt>바꿔 말하기</dt><dd>{current.variation}</dd>
+        <dt>출처</dt><dd>{current.source.title} · {current.source.kind === 'example' ? '예문' : '결과 표현'}</dd>
+      </dl>
+      <button className="learn-secondary" disabled={busy} onClick={() => remove(current)}>{busy ? '삭제 중…' : '카드 삭제'}</button>
+    </article> : cards && (cards.length ? <ul className="learn-card learn-body learn-card-list">
+      {cards.map(card => <li key={card.id}><button className="learn-secondary"
+        onClick={() => { setDeleteError(''); setSelected(card.id); }}><strong lang="en">{card.expression}</strong>
+        <small>{card.meaning}</small></button></li>)}
+    </ul> : <p className="learn-card learn-body" role="status">아직 저장한 표현 카드가 없어요.</p>)}
+  </section>;
+}

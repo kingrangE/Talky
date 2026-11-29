@@ -1,12 +1,13 @@
 """Same-origin authenticated learning routes."""
 
 from uuid import UUID
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from app import learning
+from app import learning, learning_cards
 from app.api import user_id
 from app.learning_stage_two import Variant
 
@@ -24,6 +25,34 @@ class Confirmation(BaseModel):
 
 class VariantChoice(BaseModel):
     variant: Variant
+
+
+class CardSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    attempt_id: UUID
+    kind: Literal['example', 'feedback']
+    source_id: str = Field(min_length=1, max_length=64)
+
+
+@router.get('/cards')
+def list_cards(uid: str = Depends(user_id)):
+    return learning_cards.list_cards(UUID(uid))
+
+
+@router.post('/cards')
+def save_card(body: CardSource, uid: str = Depends(user_id)):
+    return learning_cards.save(UUID(uid), body.attempt_id, body.kind, body.source_id)
+
+
+@router.get('/cards/{cid}')
+def card(cid: UUID, uid: str = Depends(user_id)):
+    return learning_cards.detail(UUID(uid), cid)
+
+
+@router.delete('/cards/{cid}')
+def remove_card(cid: UUID, uid: str = Depends(user_id)):
+    return learning_cards.remove(UUID(uid), cid)
 
 
 @router.put('/stage-two/selection')

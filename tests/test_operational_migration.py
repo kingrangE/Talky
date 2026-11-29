@@ -167,6 +167,7 @@ def test_learning_schema_is_additive_and_required(migration_db):
         check_schema(connection)
         assert set(inspect(connection).get_table_names()) - before == {
             'learning_attempts', 'learning_turns', 'learning_clerk_audio', 'learning_starts', 'learning_recommendations',
+            'learning_cards',
         }
         assert connection.scalar(text("SELECT id FROM users")) == uid
     migrate("downgrade", previous)

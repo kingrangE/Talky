@@ -68,6 +68,17 @@
 .learning .learn-variants { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .learning .learn-variants button[aria-pressed="true"] { background: #ffe2d6; border-color: #d27b64; }
 .learning .learn-course { margin-top: 16px; word-break: keep-all; }
+.learning .learn-menu { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.learning .learn-menu .learn-back { margin-bottom: 0; }
+.learning .learn-card-save { margin-top: 8px; }
+.learning.learn-library { display: block; max-width: 660px; }
+.learning .learn-library h2 { overflow-wrap: anywhere; }
+.learning .learn-card-list { list-style: none; padding-left: clamp(14px, 2.5vw, 25px); }
+.learning .learn-card-list li + li { margin-top: 9px; }
+.learning .learn-card-list button { display: grid; gap: 4px; text-align: start; width: 100%; overflow-wrap: anywhere; }
+.learning .learn-library [lang="en"] { white-space: pre-wrap; }
+.learning.learn-library dt { font-weight: 700; margin-top: 12px; }
+.learning.learn-library dd { margin-left: 0; overflow-wrap: anywhere; }
 .learning .learn-actions { display: grid; gap: 11px; margin: 14px 0 8px; }
 .learning .learn-action, .learning .learn-secondary, .learning .learn-back {
   min-height: 44px;

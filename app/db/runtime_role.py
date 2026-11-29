@@ -24,6 +24,9 @@ def main():
             cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(sql.Identifier(name)))
             cursor.execute(sql.SQL('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}').format(sql.Identifier(name)))
             cursor.execute(sql.SQL('REVOKE ALL ON TABLE public.alembic_version FROM {}').format(sql.Identifier(name)))
+            cursor.execute("SELECT to_regclass('public.learning_cards')")
+            if cursor.fetchone()[0] is not None:
+                cursor.execute(sql.SQL('REVOKE UPDATE ON public.learning_cards FROM {}').format(sql.Identifier(name)))
             cursor.execute(sql.SQL('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}').format(sql.Identifier(name)))
         connection.commit()
     finally:
