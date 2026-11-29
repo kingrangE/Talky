@@ -162,7 +162,7 @@ def test_learning_schema_is_additive_and_required(migration_db):
         before = set(inspect(connection).get_table_names())
         uid = uuid.uuid4()
         connection.execute(text("INSERT INTO users (id) VALUES (:id)"), {"id": uid})
-    migrate("upgrade", "0015_learning_starts")
+    migrate("upgrade", "0017_learning_followup")
     with engine.connect() as connection:
         check_schema(connection)
         assert set(inspect(connection).get_table_names()) - before == {
@@ -176,27 +176,32 @@ def test_learning_schema_is_additive_and_required(migration_db):
 
 
 def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_db):
-    from datetime import datetime, timezone
-    from app.db.models import LearningAttempt, LearningTurn, User
-
     engine, migrate = migration_db
     migrate("upgrade", "0015_learning_starts")
-    with sessionmaker(bind=engine).begin() as session:
-        user = User()
-        session.add(user)
-        session.flush()
-        attempt = LearningAttempt(user_id=user.id, request_id=uuid.uuid4(), lesson='cafe', definition={})
-        session.add(attempt)
-        session.flush()
+    with engine.begin() as connection:
+        uid, aid = uuid.uuid4(), uuid.uuid4()
+        connection.execute(text('INSERT INTO users (id) VALUES (:id)'), {'id': uid})
+        connection.execute(text("""
+            INSERT INTO learning_attempts (id, user_id, request_id, lesson, definition, hint_count, created_at)
+            VALUES (:aid, :uid, :rid, 'cafe', '{}', 0, now())
+        """), {'aid': aid, 'uid': uid, 'rid': uuid.uuid4()})
         for status in ('failed', 'discarded', 'confirm', 'evaluated'):
-            session.add(LearningTurn(
-                user_id=user.id, attempt_id=attempt.id, request_id=uuid.uuid4(), digest='synthetic',
-                hint_count=0, status=status, expires_at=datetime.now(timezone.utc),
-                transcript='synthetic order', language='en',
-            ))
+            connection.execute(text("""
+                INSERT INTO learning_turns (id, user_id, attempt_id, request_id, digest, hint_count,
+                    status, attempts, created_at, expires_at, transcript, language)
+                VALUES (:id, :uid, :aid, :rid, 'synthetic', 0, :status, 0, now(), now(), 'synthetic order', 'en')
+            """), {'id': uuid.uuid4(), 'uid': uid, 'aid': aid, 'rid': uuid.uuid4(), 'status': status})
     migrate("upgrade", "0016_discard_failed_transcripts")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT status, transcript, language FROM learning_turns ORDER BY status")).all() == [
             ('confirm', 'synthetic order', 'en'), ('discarded', None, None),
             ('evaluated', 'synthetic order', 'en'), ('failed', None, None),
         ]
+    migrate("upgrade", "0017_learning_followup")
+    with engine.connect() as connection:
+        check_schema(connection)
+        assert connection.execute(text('SELECT DISTINCT followup FROM learning_turns')).scalar_one() is False
+        assert connection.execute(text('SELECT followup_skipped_at FROM learning_attempts')).scalar_one() is None
+    migrate("downgrade", "0016_discard_failed_transcripts")
+    with engine.connect() as connection:
+        assert connection.scalar(text('SELECT count(*) FROM learning_turns')) == 4

@@ -562,13 +562,13 @@ test('cafe view restores an attempt, survives denied and unsupported recording, 
     if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
     if (url === '/api/conversations?offset=0') return response([]);
     if (url.endsWith('/clerk-audio')) return response({ detail: 'temporarily unavailable' }, 503);
-    return response({ id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 });
+    return response(cafeView);
   };
   const button = label => [...document.querySelectorAll('.learning button')].find(b => b.textContent === label);
   Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
   window.MediaRecorder = undefined;
   await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-  assert.equal(document.activeElement.textContent, '카페에서 주문하기');
+  assert.equal(document.activeElement.textContent, '카페에서 음료 주문하기');
   await React.act(async () => { button('말하기').click(); await tick(); });
   assert.match(document.querySelector('.learning [role=alert]').textContent, /녹음할 수 없습니다/);
   assert.equal(button('말하기').disabled, false);
@@ -613,7 +613,7 @@ test('cafe navigation releases a recording and ignores an earlier screen request
     if (url === '/api/conversations?offset=0') return response([]);
     if (url.includes('/hints/')) return new Promise(resolve => { releaseHint = resolve; hintSignal = signal; });
     if (url === '/api/learning') return response({ active_id: 'fixture' });
-    return response({ id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 });
+    return response(cafeView);
   };
   const click = async label => React.act(async () => {
     [...document.querySelectorAll('.learning button')].find(b => b.textContent === label).click();
@@ -635,7 +635,8 @@ test('cafe navigation releases a recording and ignores an earlier screen request
   history.replaceState({}, '', '/');
 });
 
-const cafeView = { id: 'fixture', line: 'Hi! What can I get you?', hints: [], record_seconds: 20 };
+const cafeView = { id: 'fixture', lesson_id: 'cafe', title: '카페에서 음료 주문하기', role: '카페 점원',
+  line: 'Hi! What can I get you?', hint_labels: ['뜻', '문장 시작', '예문'], hints: [], record_seconds: 20 };
 const cafeButton = label => [...document.querySelectorAll('.learning button')].find(button => button.textContent === label);
 
 async function openCafe(fetchFixture) {
@@ -726,3 +727,66 @@ test('cafe upload timeout preserves the accepted recording ID and polling recove
     assert.match(document.querySelector('.learning [role=status]').textContent, /녹음을 확인/);
   } finally { history.replaceState({}, '', '/'); }
 });
+
+for (const result of ['assisted', 'independent']) {
+  test(`dessert check restores ${result} results and the skipped follow-up`, async t => {
+    history.replaceState({}, '', '/?learning=1');
+    const id = 'dessert-fixture';
+    const path = `/api/learning/attempts/${id}`;
+    const lesson = { ...cafeView, id, lesson_id: 'dessert-check', available: true, active_id: id,
+      title: '디저트 가게에서 주문하기', line: 'What would you like?', role: '디저트 가게 점원',
+      goal: '디저트를 주문해 보세요.', success: '원하는 디저트를 주문했어요!',
+      hint_labels: ['상황', '문장 시작', '예문'], hints: [] };
+    const followup = { line: 'Will you eat it here or take it with you?', goal: '영어로 답해 보세요.', state: 'open' };
+    const stage = { attempt_id: id, result };
+    const label = result === 'assisted' ? '도움받아 완료' : '혼자 해냄';
+    let stageComplete = false;
+    let starts = 0;
+    globalThis.fetch = async (url, { method } = {}) => {
+      if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+      if (url.startsWith('/api/conversations?')) return response([]);
+      if (url === '/api/learning') return response({ route: [{ ...lesson, completed: stageComplete, result_id: id,
+        active_id: stageComplete ? null : id }],
+        next_lesson: stageComplete ? null : 'dessert-check', stage_completion: stageComplete ? stage : null });
+      if (url === path) return response(stageComplete ? { ...lesson, completed: true, completion: result,
+        stage_completion: stage, followup, turn: { status: 'evaluated', result: { outcome: 'achieved' } } } : lesson);
+      if (url.endsWith('/hints/1')) {
+        lesson.hints = [{ label: '상황', lang: 'ko', text: '두 가지 메뉴 중에서 골라요.' }];
+        return response(lesson);
+      }
+      if (url === `${path}/followup/skip` && method === 'PUT') {
+        followup.state = 'skipped';
+        return response({ ...lesson, completed: true, completion: result, stage_completion: stage, followup });
+      }
+      if (url.startsWith('/api/learning/starts/')) starts++;
+      return response({}, 404);
+    };
+    const click = async name => React.act(async () => { cafeButton(name).click(); await tick(); });
+    const render = async () => React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    try {
+      await render();
+      await click('연습 이어하기');
+      assert.equal(starts, 0);
+      assert.equal(document.querySelector('.learn-scene span').textContent, '디저트 가게 점원');
+      assert.doesNotMatch(document.querySelector('.learning').textContent, /The strawberry tart, please\./);
+      if (result === 'assisted') {
+        await click('상황 힌트 열기');
+        assert.match(document.querySelector('.learn-hint').parentElement.textContent, /두 가지 메뉴 중에서 골라요/);
+        assert.ok(cafeButton('문장 시작 힌트 열기'));
+      }
+      stageComplete = true;
+      await React.act(async () => root.render(null));
+      await render();
+      assert.match(document.querySelector('.learn-done').textContent, new RegExp(`1단계 완료 · ${label}`));
+      assert.match(document.querySelector('.learn-followup').textContent, /Will you eat it here or take it with you\?/);
+      await click('선택 연습 건너뛰기');
+      await React.act(async () => root.render(null));
+      await render();
+      assert.match(document.querySelector('.learn-followup').textContent, /건너뛰었어요/);
+      await click('학습 홈');
+      assert.equal(document.querySelector('.learn-done').textContent, label);
+      assert.ok(cafeButton('복습하기'));
+      assert.equal(document.querySelectorAll('.learn-route small')[1].textContent, '준비 중');
+    } finally { history.replaceState({}, '', '/'); }
+  });
+}
