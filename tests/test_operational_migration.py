@@ -173,3 +173,30 @@ def test_learning_schema_is_additive_and_required(migration_db):
     with engine.connect() as connection:
         assert set(inspect(connection).get_table_names()) == before
         assert connection.scalar(text("SELECT id FROM users")) == uid
+
+
+def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_db):
+    from datetime import datetime, timezone
+    from app.db.models import LearningAttempt, LearningTurn, User
+
+    engine, migrate = migration_db
+    migrate("upgrade", "0015_learning_starts")
+    with sessionmaker(bind=engine).begin() as session:
+        user = User()
+        session.add(user)
+        session.flush()
+        attempt = LearningAttempt(user_id=user.id, request_id=uuid.uuid4(), lesson='cafe', definition={})
+        session.add(attempt)
+        session.flush()
+        for status in ('failed', 'discarded', 'confirm', 'evaluated'):
+            session.add(LearningTurn(
+                user_id=user.id, attempt_id=attempt.id, request_id=uuid.uuid4(), digest='synthetic',
+                hint_count=0, status=status, expires_at=datetime.now(timezone.utc),
+                transcript='synthetic order', language='en',
+            ))
+    migrate("upgrade", "0016_discard_failed_transcripts")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT status, transcript, language FROM learning_turns ORDER BY status")).all() == [
+            ('confirm', 'synthetic order', 'en'), ('discarded', None, None),
+            ('evaluated', 'synthetic order', 'en'), ('failed', None, None),
+        ]

@@ -68,11 +68,16 @@ def public_attempt(session, attempt):
                           .order_by(LearningTurn.created_at.desc(), LearningTurn.id.desc()).limit(1))
     completed = attempt.completed_at is not None or bool(last and (last.result or {}).get('outcome') == 'achieved')
     # Browser scheduling and the recorder's final frame can outlast its timer.
-    recording_timer = max(0.5, min(MAX_RECORD_SECONDS, get_settings().MAX_AUDIO_SECONDS) - 1)
+    settings = get_settings()
+    recording_timer = max(0.5, min(MAX_RECORD_SECONDS, settings.MAX_AUDIO_SECONDS) - 1)
+    stt = {'whisper': 'Whisper', 'google_chirp3': 'Google Cloud Speech-to-Text (Chirp 3)'}
+    evaluation = {'ollama': '운영자가 지정한 Ollama 서버', 'openai': 'OpenAI', 'nvidia': 'NVIDIA'}
     return {'id': attempt.id, 'completed': completed,
             'line': attempt.definition['line'], 'version': attempt.definition['version'],
             'hints': attempt.definition['hints'][:attempt.hint_count],
-            'turn': public_turn(last), 'record_seconds': recording_timer}
+            'turn': public_turn(last), 'record_seconds': recording_timer,
+            'processing_providers': {'stt': stt[settings.CONVERSATION_STT_PROVIDER],
+                                     'evaluation': evaluation[settings.LLM_PROVIDER]}}
 
 
 def progress(session, uid, lesson):
@@ -231,6 +236,11 @@ def release_audio(session, turn):
         turn.audio_path = None
 
 
+def discard_recording(session, turn):
+    release_audio(session, turn)
+    turn.transcript = turn.language = None
+
+
 def confirm(uid, aid, rid, accept):
     with session_scope() as session:
         attempt = owned(session, uid, aid, lock=True)
@@ -248,8 +258,7 @@ def confirm(uid, aid, rid, accept):
             notify_jobs(session)
         else:
             turn.status = 'discarded'
-            turn.transcript = None
-            turn.language = None
+            discard_recording(session, turn)
         return public_turn(turn)
 
 
@@ -257,7 +266,7 @@ def failed(session, row, code):
     row.status = 'failed'
     row.lease_until = None
     if isinstance(row, LearningTurn):
-        release_audio(session, row)
+        discard_recording(session, row)
         row.result = {'error_code': code}
 
 
