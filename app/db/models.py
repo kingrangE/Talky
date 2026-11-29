@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -57,6 +58,7 @@ class LearningAttempt(Base):
     hint_count: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    followup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LearningStart(Base):
@@ -87,6 +89,7 @@ class LearningTurn(LearningJob, Base):
     attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('learning_attempts.id', ondelete='CASCADE'))
     digest: Mapped[str] = mapped_column(String(64))
     hint_count: Mapped[int] = mapped_column()
+    followup: Mapped[bool] = mapped_column(Boolean, server_default=false())
     audio_path: Mapped[str | None] = mapped_column(Text)
     transcript: Mapped[str | None] = mapped_column(Text)
     language: Mapped[str | None] = mapped_column(String(16))

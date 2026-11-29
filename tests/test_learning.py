@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from langsmith import get_tracing_context
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app import conversation, learning, learning_evaluation
 from app.agents.nodes import stt
@@ -16,7 +17,7 @@ from app.api import app
 from app.audio import google_stt, neural2, stt_engine
 from app.db.job_notifications import JobListener
 from app.db.models import LearningAttempt, LearningTurn, PendingAudioDeletion
-from app.learning_lesson import CAFE
+from app.learning_lesson import CAFE, CATALOG, CHECK, LESSONS, validate_catalog
 from app.mock_exam import worker
 from app.mock_exam.privacy import EncryptedAudioStore
 from app.mock_exam.repository import referenced_audio_paths
@@ -58,8 +59,8 @@ def cafe(pg_db, tmp_path, monkeypatch):
     other.close()
 
 
-def start(client, key=None):
-    response = client.put(f'/api/learning/starts/{key or uuid4()}', json={'lesson': 'cafe'})
+def start(client, key=None, lesson='cafe'):
+    response = client.put(f'/api/learning/starts/{key or uuid4()}', json={'lesson': lesson})
     assert response.status_code == 200, response.text
     return '/api/learning/attempts/' + response.json()['id']
 
@@ -79,8 +80,7 @@ def legacy_attempt(client, scope):
 
 def process(kind):
     job = learning.claim()
-    if job['kind'] == 'learning_clerk':
-        assert kind != 'learning_clerk'
+    while kind != 'learning_clerk' and job['kind'] == 'learning_clerk':
         worker._process_job(job)
         job = learning.claim()
     assert job['kind'] == kind
@@ -90,7 +90,9 @@ def process(kind):
 
 def test_owned_idempotent_start_and_completion(cafe, monkeypatch):
     owner, other, scope, store = cafe
-    assert owner.get('/api/learning').json() == {'active_id': None, 'completed': False, 'result_id': None}
+    home = owner.get('/api/learning').json()
+    assert home['next_lesson'] == 'cafe' and home['stage_completion'] is None
+    assert (home['active_id'], home['completed'], home['result_id']) == (None, False, None)
     assert TestClient(app).get('/api/learning').status_code == 401
     key = uuid4()
     path = start(owner, key)
@@ -381,6 +383,338 @@ def test_verdict_requires_approved_action_and_contiguous_evidence(monkeypatch):
     assert exc.value.code == 'response_invalid'
 
 
+# Expected outcomes were assigned by reading each utterance in its scene.
+@pytest.mark.parametrize(('lesson', 'transcript', 'expected'), [
+    ('cafe', 'Tea, please.', 'achieved'),
+    ('cafe', 'What teas do you have?', 'retry'),
+    ('cafe', 'A cup of [inaudible]', 'uncertain'),
+    ('shop', 'Price on this one?', 'achieved'),
+    ('shop', 'Can I try this on?', 'retry'),
+    ('shop', 'What about this hat?', 'retry'),
+    ('shop', 'How [inaudible] this hat?', 'uncertain'),
+    ('directions', 'Which way to the library?', 'achieved'),
+    ('directions', 'Is the library open?', 'retry'),
+    ('directions', 'The library?', 'uncertain'),
+    ('directions', '[inaudible] the library?', 'uncertain'),
+    (CHECK, 'Lemon cake, please.', 'achieved'),
+    (CHECK, 'Could I get a latte?', 'retry'),
+    (CHECK, 'I would like [inaudible]', 'uncertain'),
+    ('followup', 'I’ll take it with me.', 'achieved'),
+    ('followup', 'Yes, please.', 'retry'),
+    ('followup', '[inaudible] with me', 'uncertain'),
+])
+def test_scene_evaluation_contract(monkeypatch, lesson, transcript, expected):
+    definition = LESSONS[CHECK]['followup'] if lesson == 'followup' else LESSONS[lesson]
+    assert transcript not in definition['examples']
+    # This fixture tests the structured contract. It does not measure a live model's agreement.
+    action = definition['action'] if expected == 'achieved' else None
+    model(monkeypatch, dict(outcome=expected, action_id=action, evidence=transcript,
+                           guidance='다시 시도해 보세요.', suggested_expression=definition['examples'][0]))
+    verdict = learning_evaluation.evaluate(definition, transcript, 'en')
+    assert (verdict.outcome, verdict.action_id, verdict.evidence) == (expected, action, transcript)
+    if lesson == CHECK:
+        assert verdict.suggested_expression is None
+
+
+@pytest.mark.parametrize('invalid', ['duplicate', 'order', 'action', 'line', 'role', 'criteria', 'hint', 'example', 'followup'])
+def test_catalog_rejects_unreviewed_or_incomplete_scene(invalid):
+    catalog = list(deepcopy(CATALOG))
+    if invalid == 'duplicate':
+        catalog[1]['lesson_id'] = 'cafe'
+    elif invalid == 'order':
+        catalog[1], catalog[2] = catalog[2], catalog[1]
+    elif invalid == 'action':
+        catalog[1]['action'] = 'unapproved'
+    elif invalid == 'hint':
+        catalog[1]['hints'][-1]['text'] = 'Unreviewed example'
+    elif invalid == 'example':
+        catalog[1]['examples'] = []
+    elif invalid == 'followup':
+        catalog[-1]['followup'].pop('line')
+    else:
+        catalog[1].pop(invalid)
+    with pytest.raises(ValueError):
+        validate_catalog(catalog)
+
+
+def spoken(monkeypatch, action, transcript, outcome='achieved', *, uncertain=False):
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _line: WAV)
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (transcript, 'en', uncertain))
+    model(monkeypatch, dict(outcome=outcome, action_id=action if outcome == 'achieved' else None,
+                           evidence=transcript, guidance='말하기 결과예요.'))
+
+
+def advance(client, monkeypatch, lesson, transcript):
+    path = start(client, lesson=lesson)
+    spoken(monkeypatch, LESSONS[lesson]['action'], transcript)
+    assert client.put(receipt(path), content=WAV).status_code == 200
+    process('learning')
+    assert client.get(path).json()['completed']
+    return path
+
+
+@pytest.mark.parametrize('assisted', [False, True])
+def test_stage_route_check_and_followup_are_account_scoped(cafe, monkeypatch, assisted):
+    owner, other, scope, _ = cafe
+    home_path = '/api/learning'
+    check_start = f'{home_path}/starts/{uuid4()}'
+    assert owner.put(check_start, json={'lesson': CHECK}).status_code == 409
+    assert owner.get(home_path).json()['next_lesson'] == 'cafe'
+
+    # Cafe-only deployments already have durable attempts, with or without a completed turn.
+    old = legacy_attempt(owner, scope)
+    with scope() as session:
+        session.get(LearningAttempt, UUID(old.split('/')[-1])).completed_at = learning.now()
+    home = owner.get(home_path).json()
+    assert home['next_lesson'] == 'shop' and home['stage_completion'] is None
+    assert home['route'][0]['result_id'] == old.split('/')[-1]
+    assert owner.get(old).json()['version'] == 1
+    shop = advance(owner, monkeypatch, 'shop', 'Price on this one?')
+    assert owner.get(home_path).json()['next_lesson'] == 'directions'
+    advance(owner, monkeypatch, 'directions', 'Which way to the library?')
+    assert owner.get(home_path).json()['next_lesson'] == CHECK
+
+    with TestClient(app, cookies=owner.cookies) as tab, ThreadPoolExecutor(max_workers=2) as pool:
+        starts = [pool.submit(start, client, None, CHECK) for client in (owner, tab)]
+        path, same_path = [future.result() for future in starts]
+        assert path == same_path
+        assert other.get(path).status_code == other.put(path + '/hints/1').status_code == 404
+        assert other.put(check_start, json={'lesson': CHECK}).status_code == 409
+        frozen = owner.get(path).json()
+        assert frozen['hints'] == [] and frozen['followup'] is None
+        assert LESSONS[CHECK]['examples'][0] not in str(frozen)
+        with monkeypatch.context() as patch:
+            patch.setitem(LESSONS[CHECK], 'version', 99)
+            patch.setitem(LESSONS[CHECK], 'line', 'Changed catalog')
+            assert start(owner, lesson=CHECK) == path
+            assert tab.get(path).json()['line'] == frozen['line']
+            assert tab.get(path).json()['version'] == frozen['version']
+
+        if assisted:
+            assert owner.put(path + '/hints/3').status_code == 409
+            assert len(owner.put(path + '/hints/1').json()['hints']) == 1
+            spoken(monkeypatch, 'order_dessert', 'Unclear recording', 'uncertain')
+            unclear = receipt(path)
+            assert owner.put(unclear, content=WAV).status_code == 200
+            process('learning')
+            assert tab.get(path).json()['turn']['status'] == 'confirm'
+            assert tab.put(unclear + '/confirmation', json={'accept': True}).status_code == 200
+            process('learning')
+            assert owner.get(path).json()['turn']['result'] == {'error_code': 'uncertain'}
+            assert owner.get(path).json()['turn']['transcript'] is None
+            assert owner.get(home_path).json()['stage_completion'] is None
+
+        spoken(monkeypatch, 'order_dessert', 'Lemon cake, please.', uncertain=True)
+        turn = receipt(path)
+        submissions = [pool.submit(client.put, turn, content=WAV) for client in (owner, tab)]
+        assert [future.result().status_code for future in submissions] == [200, 200]
+        assert tab.put(receipt(path), content=WAV).status_code == 409
+        if not assisted:
+            # A hint opened in another tab after upload belongs to later requests only.
+            assert tab.put(path + '/hints/1').status_code == 200
+        process('learning')
+        assert tab.get(path).json()['turn']['status'] == 'confirm'
+        assert tab.get(home_path).json()['stage_completion'] is None
+        confirmations = [pool.submit(client.put, turn + '/confirmation', json={'accept': True}) for client in (owner, tab)]
+        assert [future.result().status_code for future in confirmations] == [200, 200]
+        process('learning')
+        award = {'attempt_id': path.split('/')[-1], 'result': 'assisted' if assisted else 'independent'}
+        for client in (owner, tab):
+            home = client.get(home_path).json()
+            detail = client.get(path).json()
+            assert home['stage_completion'] == detail['stage_completion'] == award
+            assert home['next_lesson'] is None and all(item['available'] for item in home['route'])
+            assert detail['turn']['result']['completion'] == award['result']
+            assert detail['followup']['state'] == 'open'
+        with scope() as session:
+            assert session.scalar(select(func.count()).select_from(LearningAttempt).where(
+                LearningAttempt.lesson == CHECK, LearningAttempt.completed_at.is_not(None))) == 1
+
+        if assisted:
+            spoken(monkeypatch, 'choose_serving', 'Yes, that sounds good.', 'retry')
+            assert owner.put(receipt(path) + '?followup=true', content=WAV).status_code == 200
+            process('learning')
+            response = tab.get(path).json()
+            assert response['followup']['state'] == 'open'
+            assert response['followup']['turn']['result']['action_id'] is None
+            assert response['stage_completion'] == award
+            skip = path + '/followup/skip'
+            assert owner.put(skip).json()['followup']['state'] == 'skipped'
+            assert tab.put(skip).json()['followup']['state'] == tab.get(path).json()['followup']['state'] == 'skipped'
+            assert tab.put(receipt(path) + '?followup=true', content=WAV).status_code == 409
+        else:
+            optional = receipt(path)
+            spoken(monkeypatch, 'choose_serving', 'Here, please.', uncertain=True)
+            assert owner.put(optional, content=WAV).status_code == 409
+            assert owner.put(optional + '?followup=true', content=WAV).status_code == 200
+            assert owner.put(optional, content=WAV).status_code == 409
+            process('learning')
+            assert tab.get(path).json()['followup']['turn']['status'] == 'confirm'
+            assert tab.put(path + '/followup/skip').status_code == 409
+            assert tab.put(optional + '/confirmation', json={'accept': True}).status_code == 200
+            process('learning')
+            detail = tab.get(path).json()
+            assert detail['followup']['state'] == 'answered'
+            assert detail['followup']['turn']['result']['action_id'] == 'choose_serving'
+            assert detail['turn']['result']['action_id'] == 'order_dessert'
+
+    review = start(owner, lesson=CHECK)
+    assert review != path
+    spoken(monkeypatch, 'order_dessert', 'Could I get a latte?', 'retry')
+    assert owner.put(receipt(review), content=WAV).status_code == 200
+    process('learning')
+    assert not owner.get(review).json()['completed']
+    spoken(monkeypatch, 'order_dessert', 'I would like lemon cake.')
+    assert owner.put(receipt(review), content=WAV).status_code == 200
+    process('learning')
+    assert owner.get(home_path).json()['stage_completion'] == award
+    assert owner.get(shop).json()['completed']
+
+
+def test_direct_attempt_url_checks_lessons_not_yet_available(cafe):
+    owner, _, scope, _ = cafe
+    uid = UUID(owner.get('/api/auth/me').json()['id'])
+    rid = uuid4()
+    with scope() as session:
+        attempt = LearningAttempt(user_id=uid, request_id=rid, lesson=CHECK, definition=LESSONS[CHECK])
+        session.add(attempt)
+        session.flush()
+        path = f'/api/learning/attempts/{attempt.id}'
+    assert owner.get(path).status_code == 409
+    assert owner.put(path + '/hints/1').status_code == 409
+    assert owner.put(receipt(path), content=WAV).status_code == 409
+    assert owner.put(f'/api/learning/starts/{rid}', json={'lesson': CHECK}).status_code == 409
+
+
+def test_followup_lifecycle_stays_outside_the_previous_worker_queue(cafe, monkeypatch):
+    owner, _, scope, _ = cafe
+    old = legacy_attempt(owner, scope)
+    with scope() as session:
+        session.get(LearningAttempt, UUID(old.rsplit('/', 1)[1])).completed_at = learning.now()
+    advance(owner, monkeypatch, 'shop', 'What does this hat cost?')
+    advance(owner, monkeypatch, 'directions', 'Where is the library?')
+    path = advance(owner, monkeypatch, CHECK, 'Lemon cake, please.')
+    award = owner.get(path).json()['stage_completion']
+
+    def assert_legacy_ignores(rid):
+        clock = learning.now()
+        with scope() as session:
+            # 872048e claim and expiry predicates share these exact status literals.
+            assert not session.scalar(select(LearningTurn.id).where(
+                LearningTurn.request_id == rid,
+                or_(LearningTurn.status == 'queued',
+                    (LearningTurn.status == 'processing') & (LearningTurn.lease_until <= clock),
+                    LearningTurn.status.in_(('queued', 'processing', 'confirm')) & (LearningTurn.expires_at <= clock)),
+            ))
+
+    def upload():
+        url = receipt(path)
+        result = owner.put(url + '?followup=true', content=WAV).json()
+        assert (result['status'], result['followup']) == ('queued', True)
+        return url, UUID(result['id'])
+
+    spoken(monkeypatch, 'choose_serving', 'I will eat it here.', uncertain=True)
+    url, rid = upload()
+    assert_legacy_ignores(rid)
+    assert worker._idle_timeout() == 0.5
+    first = process('learning')
+    assert owner.get(f'/api/learning/turns/{rid}').json()['status'] == 'confirm'
+    assert owner.put(url + '/confirmation', json={'accept': True}).json()['status'] == 'queued'
+    assert_legacy_ignores(rid)
+
+    leased = learning.claim()
+    assert leased['id'] == first['id'] and leased['attempt'] == 2
+    assert owner.get(path).json()['followup']['turn']['status'] == 'processing'
+    learning.fail_job(leased, TimeoutError('fixture retry'))
+    assert_legacy_ignores(rid)
+    leased = learning.claim()
+    with scope() as session:
+        session.get(LearningTurn, leased['id']).lease_until = learning.now() - timedelta(seconds=1)
+    assert_legacy_ignores(rid)
+    recovered = learning.claim()
+    assert recovered['id'] == leased['id'] and recovered['attempt'] == leased['attempt'] + 1
+    learning.fail_job(leased, TimeoutError('stale worker'))
+    worker._process_job(recovered)
+    detail = owner.get(path).json()
+    assert detail['followup']['state'] == 'answered'
+    assert detail['followup']['turn']['result']['action_id'] == 'choose_serving'
+    assert detail['stage_completion'] == award
+
+    review = advance(owner, monkeypatch, CHECK, 'Lemon cake, please.')
+    spoken(monkeypatch, 'choose_serving', 'I will eat it here.', uncertain=True)
+    expired = receipt(review)
+    assert owner.put(expired + '?followup=true', content=WAV).status_code == 200
+    process('learning')
+    expired_rid = UUID(expired.rsplit('/', 1)[1])
+    with scope() as session:
+        session.scalar(select(LearningTurn).where(LearningTurn.request_id == expired_rid)).expires_at = learning.now()
+    assert_legacy_ignores(expired_rid)
+    assert owner.get(f'/api/learning/turns/{expired_rid}').json()['status'] == 'failed'
+    assert learning.claim() is None
+    result = owner.get(review).json()['followup']['turn']
+    assert (result['status'], result['result']) == ('failed', {'error_code': 'expired'})
+    assert owner.get(review).json()['stage_completion'] == award
+
+
+def test_catalog_submissions_are_isolated_and_check_examples_are_opt_in(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+
+    def enqueue(path, *, catalog=True):
+        url = receipt(path)
+        response = (owner if catalog else other).put(url, content=WAV)
+        assert response.status_code == 200
+        uid = UUID(response.json()['id'])
+        with scope() as session:
+            status = session.scalar(select(LearningTurn.status).where(LearningTurn.request_id == uid))
+        assert status == ('catalog_v1_queued' if catalog else 'queued')
+        assert response.json()['status'] == 'queued'
+        return url
+
+    legacy = legacy_attempt(other, scope)
+    enqueue(legacy, catalog=False)
+    process('learning')
+    assert other.get(legacy).json()['completed']
+
+    for lesson, transcript in [('cafe', TRANSCRIPT), ('shop', 'How much is this hat?'),
+                               ('directions', 'Where is the library?')]:
+        path = start(owner, lesson=lesson)
+        spoken(monkeypatch, LESSONS[lesson]['action'], transcript)
+        enqueue(path)
+        process('learning')
+        assert owner.get(path).json()['completed']
+
+    path = start(owner, lesson=CHECK)
+    example = LESSONS[CHECK]['hints'][-1]['text']
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('레몬 케이크 주세요.', 'ko', False))
+    enqueue(path)
+    process('learning')
+    result = owner.get(path).json()
+    assert result['turn']['result']['suggested_expression'] is None
+    assert result['turn']['hints_used'] == 0 and result['hints'] == [] and example not in str(result)
+
+    for outcome in ('retry', 'uncertain'):
+        spoken(monkeypatch, 'order_dessert', 'Something completely different.', outcome)
+        model(monkeypatch, dict(outcome=outcome, action_id=None, evidence='completely different',
+                               guidance=f'이렇게 말해 보세요. {example}', suggested_expression=example))
+        url = enqueue(path)
+        process('learning')
+        if outcome == 'uncertain':
+            detail = owner.get(path).json()
+            assert detail['turn']['status'] == 'confirm' and example not in str(detail)
+            assert owner.put(url + '/confirmation', json={'accept': True}).json()['status'] == 'queued'
+            process('learning')
+        detail = owner.get(path).json()
+        assert example not in str(detail) and detail['hints'] == [] and not detail['completed']
+
+    for level in (1, 2, 3):
+        detail = owner.put(f'{path}/hints/{level}').json()
+        assert (example in str(detail)) is (level == 3)
+    spoken(monkeypatch, 'order_dessert', 'The tart, please.')
+    enqueue(path)
+    process('learning')
+    assert owner.get(path).json()['stage_completion']['result'] == 'assisted'
+
+
 def test_cafe_recording_timer_leaves_room_before_server_limit(cafe):
     owner, _, _, _ = cafe
     path = start(owner)
@@ -436,9 +770,9 @@ def test_legacy_empty_cafe_attempt_does_not_hide_an_order(cafe, monkeypatch):
     assert start(owner) == path
     assert owner.put(turn + '/confirmation', json={'accept': True}).status_code == 200
     process('learning')
-    assert owner.get('/api/learning').json() == {
-        'active_id': None, 'completed': True, 'result_id': path.split('/')[-1],
-    }
+    home = owner.get('/api/learning').json()
+    assert (home['active_id'], home['completed'], home['result_id']) == (None, True, path.split('/')[-1])
+    assert home['next_lesson'] == 'shop' and home['stage_completion'] is None
     assert owner.get(newer_empty).json()['turn'] is None
 
 

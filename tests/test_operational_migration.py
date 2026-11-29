@@ -162,7 +162,7 @@ def test_learning_schema_is_additive_and_required(migration_db):
         before = set(inspect(connection).get_table_names())
         uid = uuid.uuid4()
         connection.execute(text("INSERT INTO users (id) VALUES (:id)"), {"id": uid})
-    migrate("upgrade", "0015_learning_starts")
+    migrate("upgrade", "0017_learning_followup")
     with engine.connect() as connection:
         check_schema(connection)
         assert set(inspect(connection).get_table_names()) - before == {
@@ -176,27 +176,99 @@ def test_learning_schema_is_additive_and_required(migration_db):
 
 
 def test_learning_privacy_migration_cleans_only_terminal_transcripts(migration_db):
-    from datetime import datetime, timezone
-    from app.db.models import LearningAttempt, LearningTurn, User
-
     engine, migrate = migration_db
     migrate("upgrade", "0015_learning_starts")
-    with sessionmaker(bind=engine).begin() as session:
-        user = User()
-        session.add(user)
-        session.flush()
-        attempt = LearningAttempt(user_id=user.id, request_id=uuid.uuid4(), lesson='cafe', definition={})
-        session.add(attempt)
-        session.flush()
+    with engine.begin() as connection:
+        uid, aid = uuid.uuid4(), uuid.uuid4()
+        connection.execute(text('INSERT INTO users (id) VALUES (:id)'), {'id': uid})
+        connection.execute(text("""
+            INSERT INTO learning_attempts (id, user_id, request_id, lesson, definition, hint_count, created_at)
+            VALUES (:aid, :uid, :rid, 'cafe', '{}', 0, now())
+        """), {'aid': aid, 'uid': uid, 'rid': uuid.uuid4()})
         for status in ('failed', 'discarded', 'confirm', 'evaluated'):
-            session.add(LearningTurn(
-                user_id=user.id, attempt_id=attempt.id, request_id=uuid.uuid4(), digest='synthetic',
-                hint_count=0, status=status, expires_at=datetime.now(timezone.utc),
-                transcript='synthetic order', language='en',
-            ))
+            connection.execute(text("""
+                INSERT INTO learning_turns (id, user_id, attempt_id, request_id, digest, hint_count,
+                    status, attempts, created_at, expires_at, transcript, language)
+                VALUES (:id, :uid, :aid, :rid, 'synthetic', 0, :status, 0, now(), now(), 'synthetic order', 'en')
+            """), {'id': uuid.uuid4(), 'uid': uid, 'aid': aid, 'rid': uuid.uuid4(), 'status': status})
     migrate("upgrade", "0016_discard_failed_transcripts")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT status, transcript, language FROM learning_turns ORDER BY status")).all() == [
             ('confirm', 'synthetic order', 'en'), ('discarded', None, None),
             ('evaluated', 'synthetic order', 'en'), ('failed', None, None),
         ]
+    migrate("upgrade", "0017_learning_followup")
+    with engine.connect() as connection:
+        check_schema(connection)
+        assert connection.execute(text('SELECT DISTINCT followup FROM learning_turns')).scalar_one() is False
+        assert connection.execute(text('SELECT followup_skipped_at FROM learning_attempts')).scalar_one() is None
+    with engine.begin() as connection:
+        connection.execute(text("""
+            UPDATE learning_turns
+            SET followup = true, status = CASE WHEN status = 'failed' THEN 'queued'
+                                              WHEN status = 'discarded' THEN 'processing' ELSE status END
+            WHERE status != 'evaluated'
+        """))
+    migrate("upgrade", "0018_learning_followup_queue")
+    with engine.connect() as connection:
+        assert set(connection.scalars(text('SELECT status FROM learning_turns'))) == {
+            'followup_queued', 'followup_processing', 'followup_confirm', 'evaluated',
+        }
+    migrate("downgrade", "0017_learning_followup")
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM learning_turns WHERE status LIKE 'followup_%'")) == 3
+    migrate("downgrade", "0016_discard_failed_transcripts")
+    with engine.connect() as connection:
+        assert connection.scalar(text('SELECT count(*) FROM learning_turns')) == 4
+
+
+def test_catalog_queue_migration_preserves_work_and_rejects_old_api_writes(migration_db):
+    from datetime import datetime, timezone
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.models import LearningAttempt, LearningTurn, User
+    from app.learning_lesson import CAFE, CHECK, LESSONS
+
+    engine, migrate = migration_db
+    migrate('upgrade', '0018_learning_followup_queue')
+    sessions = sessionmaker(bind=engine)
+    clock = datetime.now(timezone.utc)
+
+    def add_turn(session, aid, status, **fields):
+        request_id = uuid.uuid4()
+        session.add(LearningTurn(user_id=uid, attempt_id=aid, request_id=request_id, digest='fixture',
+                                 hint_count=0, status=status, expires_at=clock, **fields))
+        return request_id
+
+    with sessions.begin() as session:
+        user = User()
+        session.add(user)
+        session.flush()
+        uid = user.id
+        legacy = LearningAttempt(user_id=uid, request_id=uuid.uuid4(), lesson='cafe', definition=CAFE)
+        catalog = LearningAttempt(user_id=uid, request_id=uuid.uuid4(), lesson=CHECK, definition=LESSONS[CHECK])
+        session.add_all([legacy, catalog])
+        session.flush()
+        legacy_id, catalog_id = legacy.id, catalog.id
+        baseline = add_turn(session, legacy_id, 'queued')
+        active = add_turn(session, catalog_id, 'processing', attempts=2, lease_until=clock)
+        optional = add_turn(session, catalog_id, 'followup_confirm', followup=True)
+        past = add_turn(session, catalog_id, 'evaluated', result={'outcome': 'achieved'})
+
+    migrate('upgrade', 'head')
+    with engine.connect() as connection:
+        records = {row.request_id: row for row in connection.execute(text(
+            'SELECT request_id, status, attempts, lease_until, result FROM learning_turns'))}
+        assert records[baseline].status == 'queued'
+        assert records[active].status == 'catalog_v1_processing'
+        assert (records[active].attempts, records[active].lease_until) == (2, clock)
+        assert records[optional].status == 'catalog_v1_confirm'
+        assert (records[past].status, records[past].result) == ('evaluated', {'outcome': 'achieved'})
+
+    with pytest.raises(IntegrityError, match='catalog learning turns require the catalog queue'):
+        with sessions.begin() as session:
+            add_turn(session, catalog_id, 'queued')
+    with sessions.begin() as session:
+        add_turn(session, legacy_id, 'queued')
+        add_turn(session, catalog_id, 'catalog_v1_queued')

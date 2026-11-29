@@ -17,7 +17,7 @@
 .learning p { line-height: 1.55; overflow-wrap: anywhere; }
 .learning button:focus-visible, .learning h1:focus-visible { outline: 3px solid #7d4bb1; outline-offset: 3px; }
 .learning .learn-title { font-size: clamp(1.85rem, 4vw, 3.1rem); }
-.learning .learn-intro { margin: 8px 0 22px; color: var(--learn-muted); }
+.learning .learn-intro { margin: 8px 0 22px; color: var(--learn-muted); word-break: keep-all; }
 .learning .learn-card {
   border: 1px solid var(--learn-line);
   border-radius: 24px;
@@ -33,7 +33,20 @@
   background: #f7c3a8 url("./assets/talky-cafe.webp") center 52% / cover no-repeat;
 }
 .learning .learn-scene-short { min-height: 135px; aspect-ratio: 3.45; }
+.learning .learn-scene[data-lesson="shop"] { background: #f6d7a5; }
+.learning .learn-scene[data-lesson="directions"] { background: #cbe4d7; }
+.learning .learn-scene[data-lesson="dessert-check"] { background: #efd2db; }
+.learning .learn-scene:has(.learn-scene-icon) { position: relative; }
+.learning .learn-scene-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(3.25rem, 11vw, 6rem);
+  pointer-events: none;
+}
 .learning .learn-scene span {
+  position: relative;
   display: inline-block;
   padding: 6px 12px;
   border-radius: 99px;
@@ -45,6 +58,13 @@
 .learning .learn-body, .learning .learn-route { padding: clamp(14px, 2.5vw, 25px); }
 .learning .learn-body > p { margin-top: 8px; color: var(--learn-muted); }
 .learning .learn-body .learn-done { color: #285541; font-weight: 800; }
+.learning .learn-lessons { margin-top: 18px; }
+.learning .learn-lessons ol { margin-bottom: 0; padding-left: 1.4rem; }
+.learning .learn-lessons li + li { margin-top: 14px; }
+.learning .learn-lessons small { display: block; color: var(--learn-muted); }
+.learning .learn-lessons .learn-actions { display: flex; flex-wrap: wrap; }
+.learning .learn-followup { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--learn-line); }
+.learning .learn-followup p { margin-top: 8px; }
 .learning .learn-actions { display: grid; gap: 11px; margin: 14px 0 8px; }
 .learning .learn-action, .learning .learn-secondary, .learning .learn-back {
   min-height: 44px;

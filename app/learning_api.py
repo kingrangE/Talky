@@ -1,4 +1,4 @@
-"""Same-origin authenticated cafe learning routes."""
+"""Same-origin authenticated learning routes."""
 
 from uuid import UUID
 
@@ -41,16 +41,21 @@ def hint(aid: UUID, level: int = Path(ge=1, le=3), uid: str = Depends(user_id)):
 
 
 @router.get('/attempts/{aid}/clerk-audio')
-def clerk_audio(aid: UUID, uid: str = Depends(user_id)):
-    wav = learning.clerk_audio(UUID(uid), aid)
+def clerk_audio(aid: UUID, followup: bool = False, uid: str = Depends(user_id)):
+    wav = learning.clerk_audio(UUID(uid), aid, followup)
     if wav is None:
-        raise HTTPException(503, '점원 음성을 준비 중이에요. 영어 대사를 읽거나 잠시 후 다시 재생해 주세요.')
+        raise HTTPException(503, '음성을 준비 중이에요. 영어 대사를 읽거나 잠시 후 다시 재생해 주세요.')
     return Response(wav, media_type='audio/wav')
 
 
 @router.put('/attempts/{aid}/turns/{rid}')
-async def submit(aid: UUID, rid: UUID, request: Request, uid: str = Depends(user_id)):
-    return await run_in_threadpool(learning.submit, UUID(uid), aid, rid, await request.body())
+async def submit(aid: UUID, rid: UUID, request: Request, followup: bool = False, uid: str = Depends(user_id)):
+    return await run_in_threadpool(learning.submit, UUID(uid), aid, rid, await request.body(), followup)
+
+
+@router.put('/attempts/{aid}/followup/skip')
+def skip_followup(aid: UUID, uid: str = Depends(user_id)):
+    return learning.skip_followup(UUID(uid), aid)
 
 
 @router.put('/attempts/{aid}/turns/{rid}/confirmation')
