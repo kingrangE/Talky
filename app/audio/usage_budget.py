@@ -25,12 +25,13 @@ def usage():
 def reserve(characters):
     if not 0 < characters <= 1000:
         raise ValueError('invalid speech input length')
+    tier = 'chirp' if get_settings().CONVERSATION_TTS_PROVIDER == 'google_chirp3_hd' else 'neural2'
     with get_engine().begin() as connection:
         connection.execute(sql('SELECT pg_advisory_xact_lock(:key)'), {'key': 74231932})
         values = usage()
-        if values['neural2'] + characters > CHARACTER_LIMIT:
+        if values[tier] + characters > CHARACTER_LIMIT:
             raise UserFacingError('rate_limited')
-        values['neural2'] += characters
+        values[tier] += characters
         directory = get_settings().mock_exam_data_path
         directory.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as output:

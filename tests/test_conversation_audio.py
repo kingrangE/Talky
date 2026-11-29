@@ -3,15 +3,17 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import threading
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
-from app import conversation as queue, conversation_audio as speech
+from app import conversation as queue, conversation_audio as speech, learning
 from app.audio import neural2
 from app.db import repo
 from app.db.models import Conversation, ConversationTurn, PendingAudioDeletion, User
 from app.mock_exam.privacy import EncryptedAudioStore
+from app.settings import get_settings
 
 
 @pytest.fixture
@@ -42,6 +44,28 @@ def test_sentence_boundaries_and_wav_roundtrip():
     assert neural2.decode(neural2.encode(b'\x01\x00'*240)) == b'\x01\x00'*240
     with pytest.raises(ValueError):
         neural2.segments('x'*4001)
+
+
+@pytest.mark.parametrize(('provider', 'voice'), [
+    ('google_neural2', 'en-US-Neural2-F'),
+    ('google_chirp3_hd', 'en-US-Chirp3-HD-Aoede'),
+])
+def test_selected_google_voice_is_used_for_synthesis_and_learning_cache(monkeypatch, provider, voice):
+    settings = get_settings()
+    old_key = learning.speech_key(learning.LESSONS['cafe'])
+    monkeypatch.setattr(settings, 'CONVERSATION_TTS_PROVIDER', provider)
+    pcm = b'\x01\x00' * 240
+    calls = []
+    def synthesize_speech(**request):
+        calls.append(request)
+        return SimpleNamespace(audio_content=neural2.encode(pcm))
+    monkeypatch.setattr(neural2, 'client', lambda: SimpleNamespace(synthesize_speech=synthesize_speech))
+    assert settings.use_google_tts
+    assert neural2.synthesize('Hello!') == pcm
+    assert calls[0]['voice'] == {'name': voice, 'language_code': 'en-US'}
+    assert calls[0]['audio_config']['sample_rate_hertz'] == 24000
+    assert calls[0]['retry'] is None
+    assert learning.speech_key(learning.LESSONS['cafe']) != old_key
 
 
 def test_first_sentence_streams_before_second_and_replay_does_not_synthesize(turn, monkeypatch):

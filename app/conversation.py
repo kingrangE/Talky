@@ -174,7 +174,7 @@ def process_turn(job):
         raise ValueError('Stale conversation attempt')
     if current['result']:
         result = current['result']
-        if (get_settings().CONVERSATION_TTS_PROVIDER == 'google_neural2'
+        if (get_settings().use_google_tts
                 and result.get('speech', {}).get('status') != 'ready'):
             from app.agents.nodes.tts import tts_node
             tts_node({**result, 'request_id': job['id'], 'user_id': job['user_id'], 'turn_attempt': job['attempt']})

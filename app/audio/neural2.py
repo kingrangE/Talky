@@ -1,11 +1,16 @@
-"""English Neural2 sentence synthesis. No automatic paid retries."""
+"""English Google Cloud sentence synthesis. No automatic paid retries."""
 import io
 import re
 import wave
 from functools import lru_cache
 
+from app.settings import get_settings
+
 RATE = 24000
-VOICE = 'en-US-Neural2-F'
+VOICES = {
+    'google_neural2': 'en-US-Neural2-F',
+    'google_chirp3_hd': 'en-US-Chirp3-HD-Aoede',
+}
 
 
 def segments(text):
@@ -42,10 +47,10 @@ def segments(text):
 def decode(wav):
     with wave.open(io.BytesIO(wav), 'rb') as source:
         if (source.getframerate(), source.getnchannels(), source.getsampwidth()) != (RATE, 1, 2):
-            raise ValueError('invalid Neural2 audio format')
+            raise ValueError('invalid Google TTS audio format')
         data = source.readframes(source.getnframes())
     if not data or len(data) % 2 or len(data) > RATE * 2 * 120:
-        raise ValueError('invalid Neural2 audio length')
+        raise ValueError('invalid Google TTS audio length')
     return data
 
 
@@ -66,8 +71,9 @@ def client():
 
 
 def synthesize(sentence):
+    provider = get_settings().CONVERSATION_TTS_PROVIDER
     response = client().synthesize_speech(
-        input={'text': sentence}, voice={'language_code': 'en-US', 'name': VOICE},
+        input={'text': sentence}, voice={'language_code': 'en-US', 'name': VOICES[provider]},
         audio_config={'audio_encoding': 'LINEAR16', 'sample_rate_hertz': RATE},
         retry=None, timeout=15,
     )

@@ -323,7 +323,7 @@ def lock_account(session, uid):
 
 def speech_key(definition):
     cfg = get_settings()
-    voice = neural2.VOICE if cfg.CONVERSATION_TTS_PROVIDER == 'google_neural2' else cfg.TTS_VOICE_EN
+    voice = neural2.VOICES[cfg.CONVERSATION_TTS_PROVIDER] if cfg.use_google_tts else cfg.TTS_VOICE_EN
     return sha256(json.dumps([definition['line'], definition['version'],
                              cfg.CONVERSATION_TTS_PROVIDER, voice]).encode()).hexdigest()
 
@@ -683,7 +683,7 @@ def synthesize_clerk(line):
     from app.audio.usage_budget import reserve
     from app.runtime import require_budget, resource_slot
 
-    if get_settings().CONVERSATION_TTS_PROVIDER == 'google_neural2':
+    if get_settings().use_google_tts:
         with resource_slot('audio'):
             # The reviewed greeting is short enough for one provider request.
             require_budget(16)

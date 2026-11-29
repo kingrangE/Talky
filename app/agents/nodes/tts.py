@@ -15,7 +15,7 @@ def tts_node(state: GraphState) -> dict:
         return {}
     try:
         from app.settings import get_settings
-        if get_settings().CONVERSATION_TTS_PROVIDER == 'google_neural2' and state.get('request_id'):
+        if get_settings().use_google_tts and state.get('request_id'):
             from app.conversation_audio import generate
             generate(state)
             return {}

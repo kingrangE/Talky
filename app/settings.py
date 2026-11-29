@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     TTS_VOICE_EN: str = "en_US-amy-medium"
     TTS_VOICE_KO: str = "ko_KR-kss-medium"
     AUDIO_CACHE_DIR: str = "./.cache"
-    CONVERSATION_TTS_PROVIDER: Literal['piper', 'google_neural2'] = 'piper'
+    CONVERSATION_TTS_PROVIDER: Literal['piper', 'google_neural2', 'google_chirp3_hd'] = 'piper'
 
     # Speaking mock test
     AUDIO_S3_BUCKET: str = ""
@@ -97,6 +97,10 @@ class Settings(BaseSettings):
                           port=self.POSTGRES_PORT, database=self.POSTGRES_DB,
                           query={"sslmode": self.POSTGRES_SSLMODE}).render_as_string(hide_password=False)
 
+
+    @property
+    def use_google_tts(self) -> bool:
+        return self.CONVERSATION_TTS_PROVIDER != 'piper'
 
     @property
     def use_openai(self) -> bool:
