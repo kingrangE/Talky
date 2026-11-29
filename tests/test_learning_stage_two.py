@@ -144,8 +144,9 @@ def test_two_tabs_can_race_different_selections_and_start(cafe, monkeypatch):
 
     def choose_and_start(client, variant, key):
         assert client.put('/api/learning/stage-two/selection', json={'variant': variant}).status_code == 200
-        path = start(client, key, stage_two.LESSON)
-        return path, client.get(path).json()['variant']
+        response = client.put(f'/api/learning/starts/{key}', json={'lesson': stage_two.LESSON, 'variant': variant})
+        assert response.status_code == 200
+        return '/api/learning/attempts/' + response.json()['id'], response.json()['variant']
 
     with TestClient(app, cookies=owner.cookies) as second, ThreadPoolExecutor(max_workers=2) as pool:
         one = pool.submit(choose_and_start, owner, 'help', keys[0])
@@ -155,3 +156,23 @@ def test_two_tabs_can_race_different_selections_and_start(cafe, monkeypatch):
         assert variant in ('help', 'challenge')
         assert start(second, keys[1], stage_two.LESSON) == path
         assert owner.get('/api/learning').json()['next_course']['active_variant'] == variant
+
+
+def test_stale_tab_starts_displayed_variant_and_replays_frozen_attempt(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    stage_one(owner, monkeypatch)
+    selection = '/api/learning/stage-two/selection'
+    first, second = [f'/api/learning/starts/{uuid4()}' for _ in range(2)]
+
+    def choose(variant):
+        return {'lesson': stage_two.LESSON, 'variant': variant}
+
+    assert owner.put(selection, json={'variant': 'challenge'}).json()['selected'] == 'challenge'
+    with TestClient(app, cookies=owner.cookies) as tab:
+        assert tab.put(selection, json={'variant': 'help'}).json()['selected'] == 'help'
+        original = owner.put(first, json=choose('challenge')).json()
+        assert original['variant'] == 'challenge' and original['question_id'] == 'both'
+        other = tab.put(second, json=choose('help')).json()
+        replay = owner.put(first, json=choose('help')).json()
+        assert (other['id'], other['variant']) == (replay['id'], replay['variant']) == (original['id'], 'challenge')
+        assert tab.get('/api/learning').json()['next_course']['selected'] == 'help'

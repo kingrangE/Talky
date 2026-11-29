@@ -15,6 +15,7 @@ router = APIRouter(prefix='/api/learning')
 
 class Start(BaseModel):
     lesson: str = Field(min_length=1, max_length=32)
+    variant: Variant | None = None
 
 
 class Confirmation(BaseModel):
@@ -37,7 +38,7 @@ def home(uid: str = Depends(user_id)):
 
 @router.put('/starts/{rid}')
 def start(rid: UUID, body: Start, uid: str = Depends(user_id)):
-    return learning.start(UUID(uid), rid, body.lesson)
+    return learning.start(UUID(uid), rid, body.lesson, body.variant)
 
 
 @router.get('/attempts/{aid}')

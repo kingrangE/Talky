@@ -329,7 +329,7 @@ def enqueue_speech(session, definition):
         notify_jobs(session)
 
 
-def start(uid, rid, lesson):
+def start(uid, rid, lesson, variant=None):
     with session_scope() as session:
         lock_account(session, uid)
         replay = session.get(LearningStart, (uid, rid))
@@ -343,8 +343,10 @@ def start(uid, rid, lesson):
             if attempt is None:
                 progress_state = None
                 if lesson == stage_two.LESSON:
-                    recommendation = account_recommendation(session, uid)
-                    definition = stage_two.template(recommendation.selected or recommendation.recommendation['recommended'])
+                    if variant is None:
+                        recommendation = account_recommendation(session, uid)
+                        variant = recommendation.selected or recommendation.recommendation['recommended']
+                    definition = stage_two.template(variant)
                     progress_state = {'actions': [], 'assisted': False}
                 else:
                     definition = LESSONS[lesson]

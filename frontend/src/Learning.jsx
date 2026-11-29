@@ -142,18 +142,25 @@ function LearningScreen({ attemptId, onNavigate }) {
     finally { if (!signal.aborted) setBusy(false); }
   }
 
-  function start(lesson) {
+  function start(lesson, variant) {
     if (startKey.current?.lesson !== lesson) startKey.current = { lesson, id: crypto.randomUUID() };
     const { id } = startKey.current;
     return run(async signal => {
-      const next = await learningApi(signal, `/learning/starts/${id}`, json('PUT', { lesson }));
-      if (!signal.aborted) onNavigate(next.id);
+      const next = await learningApi(signal, `/learning/starts/${id}`, json('PUT', { lesson, variant }));
+      if (signal.aborted) return;
+      if (variant && !variants[next.variant]) throw new Error(catalogUnavailable);
+      if (variant && next.variant !== variant) {
+        setData(value => ({ ...value, next_course: { ...value.next_course, active_id: next.id, active_variant: next.variant } }));
+        setError(`이미 ${variants[next.variant]} 난이도 수업이 열려 있어요. 확인 후 이어서 연습해 주세요.`);
+        return;
+      }
+      onNavigate(next.id);
     });
   }
 
   function enter(lesson) {
     if (lesson.active_id) onNavigate(lesson.active_id);
-    else void start(lesson.lesson_id);
+    else void start(lesson.lesson_id, lesson.selected);
   }
 
   function chooseVariant(variant) {

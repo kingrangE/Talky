@@ -855,3 +855,37 @@ test('stage two keeps question identity and replaces the answered question after
     assert.equal(cafeButton('말하기').disabled, false);
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('stage two sends the displayed selection and discloses a different already open variant', async () => {
+  history.replaceState({}, '', '/?learning=1');
+  const offer = { title: '카페에서 주문 마무리하기', lesson_id: 'cafe-stage-two', selected: 'basic', recommended: 'basic',
+    reason: '질문을 하나씩 연습해요.' };
+  let request;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning') return response({ next_course: offer, route: [] });
+    if (url === '/api/learning/stage-two/selection') {
+      return response({ ...offer, selected: JSON.parse(options.body).variant });
+    }
+    if (url.startsWith('/api/learning/starts/')) {
+      request = JSON.parse(options.body);
+      return response({ id: 'held', variant: 'help' });
+    }
+    if (url === '/api/learning/attempts/held') return response({ ...cafeView, id: 'held', lesson_id: 'cafe-stage-two',
+      variant: 'help', question_id: 'size', line: 'What size would you like?' });
+    return response({}, 404);
+  };
+  const click = async name => React.act(async () => { cafeButton(name).click(); await tick(); });
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await click('도전');
+    assert.equal(cafeButton('도전').getAttribute('aria-pressed'), 'true');
+    await click('2단계 수업 시작');
+    assert.deepEqual(request, { lesson: 'cafe-stage-two', variant: 'challenge' });
+    assert.match(document.querySelector('.learning [role=alert]').textContent, /도움 난이도/);
+    assert.equal(new URLSearchParams(location.search).has('lesson'), false);
+    await click('2단계 수업 이어하기');
+    assert.match(document.querySelector('.learning').textContent, /난이도 도움/);
+  } finally { history.replaceState({}, '', '/'); }
+});
