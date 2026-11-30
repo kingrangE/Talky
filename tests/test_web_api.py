@@ -295,7 +295,7 @@ def test_exam_credentials_are_scoped_and_survive_account_logout(web, monkeypatch
     if entry == 'legacy':
         web.cookies.set('talky_exam', token, domain='testserver.local', path='/')
         response = web.get('/')
-        assert response.headers['referrer-policy'] == 'no-referrer'
+        assert response.headers['referrer-policy'] == 'strict-origin'
         assert response.headers['cache-control'] == 'no-store'
     elif entry == 'recover':
         response = web.post('/api/exam/recover', json={'token': token})

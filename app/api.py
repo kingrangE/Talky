@@ -57,7 +57,7 @@ async def boundary(request: Request, call_next):
         return response
     response = await call_next(request)
     if request.url.path in {'/', '/index.html'}:
-        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Referrer-Policy'] = 'strict-origin'
         migrate_root_cookie(request, response)
     return response
 
