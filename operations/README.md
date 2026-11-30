@@ -2,7 +2,7 @@
 
 ## Google 로그인과 소유자 초대
 
-Google Cloud Console에서 웹 애플리케이션 OAuth 클라이언트를 만들고, 승인된 JavaScript 원본에 실제 서비스의 HTTPS 원본을 등록한다. 같은 클라이언트의 공개 ID를 서버 환경의 `GOOGLE_CLIENT_ID`에 설정한다. 비워 두면 일반 아이디 로그인만 제공한다. 마이그레이션 `0028_google_accounts`를 적용하고 앱을 새 환경으로 재시작한다. HTTPS 프록시가 전달한 원래 Host와 스킴을 앱에서 인식해야 한다. Google 클라이언트 보안 비밀이나 서비스 계정 키는 이 로그인 설정에 쓰지 않는다.
+Google Cloud Console에서 웹 애플리케이션 OAuth 클라이언트를 만들고, 승인된 JavaScript 원본에 실제 서비스의 HTTPS 원본을 등록한다. 같은 클라이언트의 공개 ID를 서버 환경의 `GOOGLE_CLIENT_ID`에 설정한다. 명시적으로 빈 값을 설정하면 일반 아이디 로그인만 제공한다. 변수가 없는 배포에서는 승인된 Lightsail 파일럿의 정확한 HTTPS 원본에서만 파일럿 공개 ID를 사용한다. 개발과 다른 호스트의 기본값은 비활성이다. 마이그레이션 `0028_google_accounts`를 적용하고 앱을 새 환경으로 재시작한다. HTTPS 프록시가 전달한 원래 Host와 스킴을 앱에서 인식해야 한다. Google 클라이언트 보안 비밀이나 서비스 계정 키는 이 로그인 설정에 쓰지 않는다.
 
 브라우저는 `GET /api/auth/google/config`로 받은 client_id와 nonce를 GIS 초기화에 전달한다. 비활성 응답은 `{"client_id":null,"nonce":null}`이다. 콜백은 같은 원본에서 `POST /api/auth/google`에 JSON `{"credential":"…"}`을 보낸다. 백엔드는 Origin, 브라우저 쿠키, 서명된 토큰의 nonce와 서버의 일회성 요청을 확인한 뒤 기존 계정 세션을 발급한다. Google 공개 키 조회를 위해 HTTPS로 www.googleapis.com에 연결할 수 있어야 한다. 프록시·APM에서도 이 경로의 본문, Cookie 및 Set-Cookie를 기록하지 않는다. [Google의 서버 측 검증 명세](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 

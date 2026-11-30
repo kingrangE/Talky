@@ -72,6 +72,20 @@ def test_google_disabled(monkeypatch):
         assert client.post(CALLBACK, json={'credential': 'sample'}).status_code == 404
 
 
+def test_only_pilot_origin_enables_default(pg_db, monkeypatch):
+    monkeypatch.delenv('GOOGLE_CLIENT_ID', raising=False)
+    get_settings.cache_clear()
+    for base in ('http://localhost', 'http://54-180-127-236.sslip.io', 'https://other.test'):
+        with TestClient(app, base_url=base) as client:
+            assert client.get(CALLBACK + '/config').json() == {'client_id': None, 'nonce': None}
+    with TestClient(app, base_url=google_login.PILOT_ORIGIN) as client:
+        enabled = client.get(CALLBACK + '/config').json()
+        assert enabled['client_id'] == google_login.PILOT_CLIENT_ID and len(enabled['nonce']) == 64
+        monkeypatch.setenv('GOOGLE_CLIENT_ID', '')
+        get_settings.cache_clear()
+        assert client.get(CALLBACK + '/config').json() == {'client_id': None, 'nonce': None}
+
+
 def test_google_token_and_browser_checks(gis, pg_db, caplog):
     with TestClient(app, base_url=ORIGIN) as client, TestClient(app, base_url=ORIGIN) as stranger:
         nonce = challenge(client)

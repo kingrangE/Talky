@@ -18,6 +18,15 @@ from app.db.postgres import session_scope
 from app.settings import get_settings
 
 TTL = 300
+PILOT_ORIGIN = 'https://54-180-127-236.sslip.io'
+PILOT_CLIENT_ID = '308654538488-oplm6f4qooge8jqvkgdn4utvnpea2vsn.apps.googleusercontent.com'
+
+
+def client_id(request):
+    settings = get_settings()
+    if 'GOOGLE_CLIENT_ID' in settings.model_fields_set:
+        return settings.GOOGLE_CLIENT_ID.strip()
+    return PILOT_CLIENT_ID if str(request.base_url).rstrip('/') == PILOT_ORIGIN else ''
 
 
 def cookie_name(request):
@@ -25,7 +34,7 @@ def cookie_name(request):
 
 
 def config(request: Request, response: Response):
-    client = get_settings().GOOGLE_CLIENT_ID.strip()
+    client = client_id(request)
     if not client:
         return {'client_id': None, 'nonce': None}
     secret = secrets.token_urlsafe(32)
@@ -39,7 +48,7 @@ def config(request: Request, response: Response):
 
 
 def authenticate(request: Request, credential: str):
-    client = get_settings().GOOGLE_CLIENT_ID.strip()
+    client = client_id(request)
     if not client:
         raise HTTPException(404, 'Google 로그인이 설정되지 않았어요.')
     if request.headers.get('origin') != f'{request.url.scheme}://{request.headers["host"]}':
