@@ -4,6 +4,7 @@ uvicorn>=0.34,<1
 pydantic==2.*
 pydantic-settings==2.*
 python-dotenv==1.*
+google-auth[requests]>=2,<3
 
 # Postgres
 sqlalchemy==2.*

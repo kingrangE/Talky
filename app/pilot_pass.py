@@ -2,6 +2,7 @@
 import argparse
 from datetime import date, datetime, timedelta, timezone
 import json
+from getpass import getpass
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -73,13 +74,23 @@ def issue(session, uid, clock):
     return grant
 
 
-def manage(action, uid):
+def manage(action, uid=None, *, email=None):
     from app.learning import lock_account
 
     with session_scope() as session:
+        if email is not None:
+            if action != 'issue' or uid is not None or not email.strip():
+                raise ValueError('초대를 발급할 이메일을 입력해 주세요.')
+            # Lock matching contacts against changes until issuance completes.
+            matches = session.scalars(select(User.id).where(
+                User.google_sub.is_not(None), func.lower(User.google_email) == func.lower(email.strip())
+            ).limit(2).with_for_update(key_share=True)).all()
+            if len(matches) != 1:
+                raise ValueError('검증된 이메일로 계정 하나를 확인할 수 없어요. 가입 여부를 확인해 주세요.')
+            uid = matches[0]
         lock_account(session, uid)
         user = session.get(User, uid)
-        if not user or not user.login_name:
+        if not user or not (user.login_name or user.google_sub):
             raise ValueError('등록한 사용자 계정을 찾을 수 없어요.')
         grant = latest(session, uid)
         clock = session.scalar(select(func.clock_timestamp()))
@@ -96,7 +107,10 @@ def manage(action, uid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
-    for name in ('issue', 'revoke', 'status'):
+    target = actions.add_parser('issue').add_mutually_exclusive_group(required=True)
+    target.add_argument('user_id', type=UUID, nargs='?')
+    target.add_argument('--email', action='store_true', help='Prompt privately for the verified Google email')
+    for name in ('revoke', 'status'):
         actions.add_parser(name).add_argument('user_id', type=UUID)
     summary = actions.add_parser('report', help='Aggregate seven-day pilot outcomes by first issuance source')
     summary.add_argument('--from', dest='start', type=date.fromisoformat, required=True, help='First issue date, inclusive (KST)')
@@ -108,6 +122,8 @@ def main():
             from app.pilot_report import report
 
             receipt = report(args.start, args.until, args.as_of)
+        elif args.action == 'issue' and args.email:
+            receipt = manage('issue', email=getpass('Verified Google email: '))
         else:
             receipt = manage(args.action, args.user_id)
     except ValueError as error:

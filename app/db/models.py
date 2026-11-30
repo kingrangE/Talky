@@ -40,10 +40,19 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     display_name: Mapped[str | None] = mapped_column(String(128))
     login_name: Mapped[str | None] = mapped_column(String(64), unique=True)
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
+    google_email: Mapped[str | None] = mapped_column(String(254))
     password_hash: Mapped[str | None] = mapped_column(Text)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class GoogleLoginChallenge(Base):
+    __tablename__ = 'google_login_challenges'
+
+    nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class PilotPass(Base):

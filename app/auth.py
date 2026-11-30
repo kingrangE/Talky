@@ -58,7 +58,8 @@ def register_user(login_name: str, password: str, *, existing_user_id: str | Non
                 user = session.scalars(select(User).where(
                     User.id == uuid.UUID(existing_user_id)
                 ).with_for_update()).first()
-                if user is None or user.login_name is not None or user.password_hash is not None:
+                if (user is None or user.login_name is not None or user.password_hash is not None
+                        or user.google_sub is not None):
                     raise ValueError("연결할 수 없는 기존 사용자입니다.")
                 user.login_name = name
                 user.password_hash = password_hash

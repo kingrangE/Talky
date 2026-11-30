@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
-from app import auth, conversation
+from app import auth, conversation, google_login
 from app.conversation_starters import TOPICS
 from app.db import repo
 from app.db.models import Conversation, ConversationTurn, Message, User
@@ -116,9 +116,30 @@ def login(body: Credentials, request: Request, response: Response):
     uid = auth.authenticate(body.login_name, body.password)
     if not uid:
         raise HTTPException(401, '아이디와 비밀번호를 확인해 주세요. 반복 실패 시 15분 동안 잠깁니다.')
+    return account_session(uid, request, response)
+
+
+def account_session(uid, request, response):
     response.set_cookie(COOKIE, sign_recovery_token(f'account:{uid}', ttl_seconds=43200),
                         max_age=43200, httponly=True, secure=request.url.scheme == 'https', samesite='strict')
     return {'id': uid}
+
+
+@app.get('/api/auth/google/config')
+def google_config(request: Request, response: Response):
+    return google_login.config(request, response)
+
+
+class GoogleCredential(BaseModel):
+    credential: str = Field(min_length=1, max_length=16384)
+
+
+@app.post('/api/auth/google')
+def google_callback(body: GoogleCredential, request: Request, response: Response):
+    uid = google_login.authenticate(request, body.credential)
+    response.delete_cookie(google_login.cookie_name(request), secure=request.url.scheme == 'https',
+                           httponly=True, samesite='strict')
+    return account_session(uid, request, response)
 
 
 @app.post('/api/auth/logout')

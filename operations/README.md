@@ -1,5 +1,19 @@
 # 운영 검증
 
+## Google 로그인과 소유자 초대
+
+Google Cloud Console에서 웹 애플리케이션 OAuth 클라이언트를 만들고, 승인된 JavaScript 원본에 실제 서비스의 HTTPS 원본을 등록한다. 같은 클라이언트의 공개 ID를 서버 환경의 `GOOGLE_CLIENT_ID`에 설정한다. 비워 두면 일반 아이디 로그인만 제공한다. 마이그레이션 `0028_google_accounts`를 적용하고 앱을 새 환경으로 재시작한다. HTTPS 프록시가 전달한 원래 Host와 스킴을 앱에서 인식해야 한다. Google 클라이언트 보안 비밀이나 서비스 계정 키는 이 로그인 설정에 쓰지 않는다.
+
+브라우저는 `GET /api/auth/google/config`로 받은 client_id와 nonce를 GIS 초기화에 전달한다. 비활성 응답은 `{"client_id":null,"nonce":null}`이다. 콜백은 같은 원본에서 `POST /api/auth/google`에 JSON `{"credential":"…"}`을 보낸다. 백엔드는 Origin, 브라우저 쿠키, 서명된 토큰의 nonce와 서버의 일회성 요청을 확인한 뒤 기존 계정 세션을 발급한다. Google 공개 키 조회를 위해 HTTPS로 www.googleapis.com에 연결할 수 있어야 한다. 프록시·APM에서도 이 경로의 본문, Cookie 및 Set-Cookie를 기록하지 않는다. [Google의 서버 측 검증 명세](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+
+참여자가 Google로 한 번 로그인한 뒤 서비스 소유자가 운영 호스트의 앱 컨테이너에서 아래 명령을 실행한다. 터미널 프롬프트에 검증된 이메일을 입력하면 기존 7일·3회 발급 규칙을 적용한다. 같은 유효 이용권이 있으면 그 상태를 반환한다. 주소가 없거나 여러 계정에 해당하면 발급을 중단한다. 주소는 명령 인자나 결과에 표시되지 않는다. 무료 초대에 결제는 필요하지 않다.
+
+```sh
+docker compose exec app python -m app.pilot_pass issue --email
+```
+
+`tests/test_google_login.py`는 격리 PostgreSQL과 로컬 RSA 키로 서명한 합성 토큰을 사용한다. Google 공개 키 응답을 대체하고 실제 google-auth 검증 코드, 계정 및 초대권 트랜잭션을 실행한다. 실제 Google 계정의 동의 화면과 등록된 운영 원본에서 발급된 토큰 검증은 별도 실인증 확인 항목이다.
+
 ## 초대 파일럿 7일 성과
 
 기존 운영자 CLI의 `report` 명령은 지정한 기간에 처음 이용권을 받은 계정의 7일 성과를 JSON으로 출력한다. 아래 명령은 한국 시간 1월 1~11일 발급분을 1월 12일 0시 기준으로 집계하는 예시다.

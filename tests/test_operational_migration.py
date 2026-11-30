@@ -168,6 +168,7 @@ def test_learning_schema_is_additive_and_required(migration_db):
         assert set(inspect(connection).get_table_names()) - before == {
             'learning_attempts', 'learning_turns', 'learning_clerk_audio', 'learning_starts', 'learning_recommendations',
             'learning_cards', 'learning_card_saves', 'learning_review_stats', 'pilot_passes', 'pilot_payments',
+            'google_login_challenges',
         }
         assert connection.scalar(text("SELECT id FROM users")) == uid
     migrate("downgrade", previous)
@@ -282,3 +283,20 @@ def test_catalog_queue_migration_preserves_work_and_rejects_old_api_writes(migra
     with pytest.raises(IntegrityError, match='uq_learning_stage_two_open'):
         with engine.begin() as connection:
             add_attempt(connection, uuid.uuid4(), 'cafe-stage-two', {})
+
+
+def test_google_migration_preserves_local_accounts_and_protects_google_identity(migration_db):
+    engine, migrate = migration_db
+    migrate('upgrade', '0027_pilot_payments')
+    uid = uuid.uuid4()
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO users (id, login_name, password_hash) VALUES (:uid, 'old-id', 'old-hash')"), {'uid': uid})
+    migrate('upgrade', '0028_google_accounts')
+    with engine.begin() as conn:
+        assert conn.execute(text('SELECT id, login_name, password_hash, google_sub, google_email FROM users')).one() == (
+            uid, 'old-id', 'old-hash', None, None)
+        conn.execute(text("INSERT INTO users (id, google_sub) VALUES (:uid, 'fixture-sub')"), {'uid': uuid.uuid4()})
+    with pytest.raises(subprocess.CalledProcessError):
+        migrate('downgrade', '0027_pilot_payments')
+    with engine.begin() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM users WHERE google_sub='fixture-sub'")) == 1
