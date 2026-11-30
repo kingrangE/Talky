@@ -1,6 +1,6 @@
 """Manage a pilot locally with python -m app.pilot_pass {issue,revoke,status} USER_UUID."""
 import argparse
-from datetime import timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from uuid import UUID
 
@@ -95,11 +95,21 @@ def manage(action, uid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('issue', 'revoke', 'status'))
-    parser.add_argument('user_id', type=UUID)
+    actions = parser.add_subparsers(dest='action', required=True)
+    for name in ('issue', 'revoke', 'status'):
+        actions.add_parser(name).add_argument('user_id', type=UUID)
+    summary = actions.add_parser('report', help='Aggregate seven-day pilot outcomes by first issuance source')
+    summary.add_argument('--from', dest='start', type=date.fromisoformat, required=True, help='First issue date, inclusive (KST)')
+    summary.add_argument('--until', type=date.fromisoformat, required=True, help='First issue date, exclusive (KST)')
+    summary.add_argument('--as-of', type=datetime.fromisoformat, help='Observation cutoff with UTC offset (default: now)')
     args = parser.parse_args()
     try:
-        receipt = manage(args.action, args.user_id)
+        if args.action == 'report':
+            from app.pilot_report import report
+
+            receipt = report(args.start, args.until, args.as_of)
+        else:
+            receipt = manage(args.action, args.user_id)
     except ValueError as error:
         parser.exit(1, str(error) + '\n')
     print(json.dumps(receipt, default=str))
