@@ -175,36 +175,68 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
   </div>;
 }
 
-function Auth({ onLogin, onGuest, opinionStart, practiceLogin }) {
+function Auth({ onLogin, onGuest, opinionStart, practiceLogin, learningLogin }) {
   const [signup, setSignup] = useState(false);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [field, setField] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [success, setSuccess] = useState('');
+  const nameRule = '영문 또는 숫자로 시작하는 3~64자예요. 점(.), 밑줄(_), 하이픈(-)도 쓸 수 있어요. 영문은 소문자로 저장돼요.';
+  function switchMode(next) {
+    setSignup(next); setError(''); setField(''); setVisible(false); setPassword(''); setRepeat('');
+  }
   async function submit(event) {
-    event.preventDefault(); setError(''); setSuccess('');
-    if (signup && password !== repeat) { setError('비밀번호가 일치하지 않습니다.'); return; }
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    function invalid(id, message) {
+      setField(id); setError(message); form.elements.namedItem(id)?.focus();
+    }
+    setError(''); setField('');
+    const credentials = { login_name: name.trim().toLowerCase(), password };
+    if (signup) {
+      if (!/^[a-z0-9][a-z0-9_.-]{2,63}$/.test(credentials.login_name)) return invalid('login-name', nameRule);
+      const length = Array.from(password).length;
+      if (length < 8 || length > 24) return invalid('password', '비밀번호를 8~24자로 입력해 주세요.');
+      if (password !== repeat) return invalid('repeat', '두 비밀번호가 달라요. 확인란에 다시 입력해 주세요.');
+    }
     setBusy(true);
+    let created = false;
     try {
       if (signup) {
-        await api('/auth/register', json('POST', { login_name: name, password }));
-        setSignup(false); setSuccess('계정을 만들었어요. 같은 정보로 로그인해 주세요.'); setRepeat('');
-      } else {
-        await api('/auth/login', json('POST', { login_name: name, password }));
-        onLogin(await api('/auth/me'));
+        await api('/auth/register', json('POST', credentials));
+        created = true;
       }
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+      await api('/auth/login', json('POST', credentials));
+      onLogin(await api('/auth/me'));
+    } catch (err) {
+      if (created) {
+        switchMode(false);
+        setError('계정은 만들어졌어요. 자동 로그인을 완료하지 못했어요. 방금 만든 아이디와 비밀번호로 로그인해 주세요.');
+      } else if (signup && err.status === 400 && err.message.includes('아이디')) {
+        invalid('login-name', err.message);
+      } else if (signup && (!err.status || err.status >= 500)) {
+        setError('가입 결과를 확인하지 못했어요. 기존 계정 로그인에서 입력한 정보로 먼저 로그인해 보세요.');
+      } else setError(err.message);
+    } finally { setBusy(false); }
   }
   return <main className="auth-layout"><section className="auth-story"><a className="brand" href="/"><Mark/>talky<span className="brand-period">.</span></a><div className="auth-copy"><span className="intro-line">나답게 말하는 영어</span><h1>하고 싶은 이야기부터<br/>시작해 보세요.</h1><p>잠깐의 일상도, 길었던 하루도.<br/>Talky와 나누며 나만의 영어를 만들어 가요.</p><div className="conversation-preview" aria-hidden="true"><span>오늘은 새로운 도전을 했어요.</span><span>I tried something new today.</span></div></div><p className="auth-foot">조금 서툴러도 괜찮아요.</p></section>
-    <section className="auth-form-panel"><form className="auth-form" onSubmit={submit}><h2>{signup ? '반가워요, 시작해 볼까요?' : '다시 만나서 반가워요'}</h2><p>{signup ? '대화와 학습 기록을 계정에 보관해요.' : opinionStart ? '로그인하면 의견과 이유 말하기 수업으로 이어져요.' : practiceLogin ? '로그인하면 통합 연습에서 내 파일럿 이용권을 확인할 수 있어요.' : '어제의 이야기에서 오늘의 영어로 이어가요.'}</p><Notice>{error}</Notice>{success && <p className="success" role="status">{success}</p>}
-      <label htmlFor="login-name">아이디</label><input id="login-name" autoComplete="username" value={name} onChange={e => setName(e.target.value)} minLength={3} maxLength={64} required spellCheck={false}/>
-      {signup && <small>영문 소문자·숫자·_.-를 사용해 3~64자로 입력해 주세요.</small>}
-      <label htmlFor="password">비밀번호</label><input id="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} minLength={signup ? 8 : 1} maxLength={signup ? 24 : 128} required/>
-      {signup && <><small>8~24자로 입력해 주세요.</small><label htmlFor="repeat">비밀번호 확인</label><input id="repeat" type="password" autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} minLength={8} maxLength={24} required/></>}
-      <button className="primary auth-submit" disabled={busy}>{busy ? '확인하고 있어요…' : signup ? '계정 만들기' : '로그인'}</button><p className="auth-switch">{signup ? '이미 계정이 있나요?' : '처음 오셨나요?'} <button type="button" disabled={busy} onClick={() => { setSignup(!signup); setError(''); setSuccess(''); }}>{signup ? '로그인' : '계정 만들기'}</button></p><button type="button" className="guest-exam text-button" onClick={onGuest}>로그인 없이 모의고사 체험</button><a className="guest-exam text-button" href="/?practice=1">통합 말하기 연습 둘러보기</a>
+    <section className="auth-form-panel"><form className="auth-form" onSubmit={submit} onChange={() => { if (error) { setError(''); setField(''); } }}><h1>{signup ? '새 계정 만들기' : '계정 로그인'}</h1>
+      <p>{opinionStart ? '선택한 의견과 이유 말하기 수업으로 이어져요.' : practiceLogin ? '이어서 내 파일럿 이용권과 남은 회차를 확인해요.' : learningLogin ? '선택한 회화 학습으로 돌아가요.' : '내 계정에서 대화와 학습 기록을 이어가세요.'}</p>
+      <div className="auth-modes" role="group" aria-label="계정 이용 방법">
+        <button type="button" aria-pressed={!signup} disabled={busy} onClick={() => signup && switchMode(false)}>기존 계정 로그인</button>
+        <button type="button" aria-pressed={signup} disabled={busy} onClick={() => !signup && switchMode(true)}>새 계정 가입</button>
+      </div>
+      <label htmlFor="login-name">아이디</label><input id="login-name" name="login-name" autoComplete="username" autoCapitalize="none" autoCorrect="off" value={name} onChange={e => setName(e.target.value)} maxLength={64} required spellCheck={false} aria-invalid={field === 'login-name'} aria-describedby={[signup && 'name-rule', field === 'login-name' && 'auth-error'].filter(Boolean).join(' ') || undefined}/>
+      {signup && <small id="name-rule">{nameRule}</small>}
+      <div className="auth-password-label"><label htmlFor="password">비밀번호</label><button className="text-button" type="button" aria-pressed={visible} aria-label="비밀번호 표시" onClick={() => setVisible(!visible)}>{visible ? '숨기기' : '표시'}</button></div>
+      <input id="password" name="password" type={visible ? 'text' : 'password'} autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} maxLength={signup ? undefined : 128} required aria-invalid={field === 'password'} aria-describedby={field === 'password' ? 'auth-error' : signup ? 'password-rule' : undefined}/>
+      {signup && <><small id="password-rule">8~24자로 입력해 주세요.</small><label htmlFor="repeat">비밀번호 확인</label><input id="repeat" name="repeat" type={visible ? 'text' : 'password'} autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} required aria-invalid={field === 'repeat'} aria-describedby={field === 'repeat' ? 'auth-error' : undefined}/></>}
+      {error && <p id="auth-error" className="notice" role="alert">{error}</p>}
+      <button className="primary auth-submit" disabled={busy}>{busy ? '확인하고 있어요…' : signup ? '가입하고 계속하기' : '로그인'}</button><button type="button" className="guest-exam text-button" onClick={onGuest}>로그인 없이 모의고사 체험</button><a className="guest-exam text-button" href="/?practice=1">통합 말하기 연습 둘러보기</a>
     </form></section></main>;
 }
 
@@ -628,7 +660,7 @@ export default function App() {
   if (user === undefined) return <main className="loading-screen"><div className="brand"><Mark/>talky.</div><p role="status">대화를 준비하고 있어요…</p><Notice>{error}</Notice>{error && <button className="primary" onClick={checkLogin}>다시 연결</button>}</main>;
   if (!user && view === 'practice' && new URLSearchParams(location.search).get('practice') !== 'login') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a></header><Practice onSample={() => startOpinionLesson(false)}/></main>;
   if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => setView('chat')}>로그인으로 돌아가기</button></header><Exam onOpinion={() => startOpinionLesson(true)} loggedIn={false}/></main>;
-  if (!user) return <Auth practiceLogin={view === 'practice'} opinionStart={opinionStart} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); if (view === 'practice') openView('practice'); else if (view !== 'learning' && !returnLesson) choose(null); }}/>;
+  if (!user) return <Auth learningLogin={view === 'learning'} practiceLogin={view === 'practice'} opinionStart={opinionStart} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); if (view === 'practice') openView('practice'); else if (view !== 'learning' && !returnLesson) choose(null); }}/>;
   return <div className="app-shell"><button className="mobile-nav-button quiet" onClick={() => setNavOpen(!navOpen)} aria-expanded={navOpen} aria-controls="sidebar">{navOpen ? '메뉴 닫기' : '메뉴 열기'}</button><aside id="sidebar" className={`sidebar ${navOpen ? 'open' : ''}`}><a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}><Mark/>talky<span className="brand-period">.</span></a><button className="primary new-conversation" onClick={() => choose(null)}><Icon name="plus" size={18}/>새 대화</button><nav aria-label="학습 메뉴"><button className={view === 'practice' ? 'selected' : ''} aria-current={view === 'practice' ? 'page' : undefined} onClick={() => openView('practice')}><Icon name="book"/>통합 말하기 연습</button><button className={view === 'chat' ? 'selected' : ''} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => openView('chat')}><Icon name="chat"/>영어 회화</button><button className={view === 'exam' ? 'selected' : ''} aria-current={view === 'exam' ? 'page' : undefined} onClick={() => openView('exam')}><Icon name="book"/>스피킹 모의고사</button><button className={view === 'learning' ? 'selected' : ''} aria-current={view === 'learning' ? 'page' : undefined} onClick={() => openView('learning')}><Icon name="book"/>회화 학습</button></nav><section className="history"><h2>내 대화</h2><Notice>{error}</Notice>{!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}<div className="history-list">{list.map(item => <button key={item.id} className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}><Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>{item.ended_at && <span className="sr-only">종료됨</span>}</button>)}</div>{(page > 0 || list.length === 50) && <div className="history-pages"><button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span><button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button></div>}</section><footer className="sidebar-footer"><span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span><button className="icon-button" aria-label="로그아웃" onClick={async () => { try { await api('/auth/logout', { method: 'POST' }); setUser(null); setCid(null); setList([]); openView('chat'); } catch (err) { setError(err.message); } }}><Icon name="logout" size={18}/></button></footer></aside><main className="workspace">{view === 'practice' ? <Practice key={user.id} user={user} onSample={() => startOpinionLesson(false)} onAttempt={id => { openView('learning'); openLearningAttempt(id); }}/> : view === 'chat' ? <Conversation onReturnLesson={returnLesson ? backToLesson : null} cid={cid} onCreated={choose} onRefresh={refresh} onTitleChange={updateListTitle} user={user}/> :
     view === 'learning' ? (learningCards ? (reviewId && cardId ?
       <Learning attemptId={reviewId} reviewCardId={cardId} onNavigate={() => cardRoute('review', null)}/> :

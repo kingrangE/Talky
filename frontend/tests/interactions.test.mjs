@@ -1433,3 +1433,42 @@ test('an exhausted pilot can compare retained answers without starting a new rou
     assert.doesNotMatch(document.querySelector('.practice-home').textContent, /회차 시작 또는 이어하기/);
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('signup uses the login session and recovers an interrupted automatic login at the pilot destination', async () => {
+  history.replaceState({}, '', '/?practice=login');
+  let registered = 0, logins = 0, authenticated = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return authenticated ? response({ id: 'u', name: 'learner' }) : response({}, 401);
+    if (url === '/api/auth/register' || url === '/api/auth/login') {
+      assert.deepEqual(JSON.parse(options.body), { login_name: 'learner', password: 'test-example' });
+      if (url.endsWith('/register')) { registered++; return response({ ok: true }, 201); }
+      if (++logins === 1) return response({ detail: '일시적인 실패' }, 503);
+      authenticated = true; return response({ id: 'u' });
+    }
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/pilot-pass') return response({ status: 'none' });
+    throw new Error('unexpected request ' + url);
+  };
+  const fill = async (id, value) => React.act(async () => {
+    const input = document.getElementById(id);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const submit = () => React.act(async () => {
+    document.querySelector('.auth-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+  });
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await React.act(async () => document.querySelectorAll('.auth-modes button')[1].click());
+    await fill('login-name', 'Learner'); await fill('password', 'test-example'); await fill('repeat', 'different');
+    await submit(); assert.equal(document.activeElement.id, 'repeat'); assert.equal(registered, 0);
+    await fill('repeat', 'test-example'); await submit();
+    assert.match(document.querySelector('[role=alert]').textContent, /계정은 만들어졌어요/);
+    assert.equal(document.querySelector('#login-name').value, 'Learner');
+    assert.equal(document.querySelector('#password').type, 'password');
+    await fill('password', 'test-example'); await submit();
+    assert.equal(registered, 1); assert.equal(logins, 2);
+    assert.ok(document.querySelector('.practice-home'));
+  } finally { history.replaceState({}, '', '/'); }
+});
