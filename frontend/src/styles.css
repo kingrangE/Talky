@@ -67,9 +67,9 @@ small { font-size: .8125rem; color: var(--muted); }
 .conversation-preview span { background: #fff; padding: 14px 20px; border-radius: 16px 16px 16px 4px; font-size: .9375rem; align-self: flex-start; }
 .conversation-preview span:last-child { margin-left: 24px; background: #d3e6dc; }
 .auth-form-panel { display: flex; align-items: center; justify-content: center; padding: 64px 32px; }
-.auth-form { width: min(100%, 360px); }
-.auth-form h1 { font-size: 1.5rem; margin-bottom: 12px; }
-.auth-form > p { font-size: .9375rem; color: var(--muted); margin-bottom: 32px; }
+.auth-options { width: min(100%, 360px); }
+.auth-options h1 { font-size: 1.5rem; margin-bottom: 12px; }
+.auth-options > p { font-size: .9375rem; color: var(--muted); margin-bottom: 32px; }
 .auth-form label { margin: 20px 0 8px; }
 .auth-form small { display: block; margin-top: 8px; }
 .auth-submit { width: 100%; margin-top: 28px; }
@@ -243,9 +243,9 @@ th, td { text-align: left; padding: 12px; border: 1px solid #b6c6bc; }
   .auth-story .brand { font-size: 1.75rem; }
   .auth-copy, .auth-foot { display: none; }
   .auth-form-panel { padding: 20px 24px 32px; align-items: flex-start; }
-  .auth-form { width: 100%; max-width: 420px; }
-  .auth-form h1 { font-size: 1.25rem; }
-  .auth-form > p { margin-bottom: 16px; }
+  .auth-options { width: 100%; max-width: 420px; }
+  .auth-options h1 { font-size: 1.25rem; }
+  .auth-options > p { margin-bottom: 16px; }
   .app-shell { display: block; padding-top: 52px; }
   .workspace { height: 100%; }
   .mobile-nav-button { position: absolute; top: 4px; left: 16px; display: inline-flex; background: #fff; z-index: 10; }
@@ -303,3 +303,7 @@ th, td { text-align: left; padding: 12px; border: 1px solid #b6c6bc; }
 .pilot-review dl > div { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
 .pilot-review dt { font-weight: 650; }
 .pilot-review dd { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.google-login p { margin: 12px 0; font-size: .875rem; color: var(--muted); }
+.google-login .notice { color: var(--error); }
+.local-choice { width: 100%; margin: 12px 0; }

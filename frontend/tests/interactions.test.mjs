@@ -1438,6 +1438,7 @@ test('signup uses the login session and recovers an interrupted automatic login 
   history.replaceState({}, '', '/?practice=login');
   let registered = 0, logins = 0, authenticated = false;
   globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/google/config') return response(null);
     if (url === '/api/auth/me') return authenticated ? response({ id: 'u', name: 'learner' }) : response({}, 401);
     if (url === '/api/auth/register' || url === '/api/auth/login') {
       assert.deepEqual(JSON.parse(options.body), { login_name: 'learner', password: 'test-example' });
@@ -1471,4 +1472,42 @@ test('signup uses the login session and recovers an interrupted automatic login 
     assert.equal(registered, 1); assert.equal(logins, 2);
     assert.ok(document.querySelector('.practice-home'));
   } finally { history.replaceState({}, '', '/'); }
+});
+
+test('Google retry refreshes the nonce and resumes the pilot without a profile form', async () => {
+  history.replaceState({}, '', '/?practice=login');
+  const nonces = [], credentials = [];
+  let callback, configs = 0, signedIn = false;
+  window.google = { accounts: { id: {
+    initialize(options) { callback = options.callback; nonces.push(options.nonce); },
+    renderButton(node, options) {
+      assert.equal(options.text, 'continue_with');
+      node.append(document.createElement('button'));
+    },
+  } } };
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/google/config') return response({ client_id: 'test-id', nonce: 'nonce-' + ++configs });
+    if (url === '/api/auth/google') {
+      credentials.push(JSON.parse(options.body));
+      if (credentials.length === 1) return response({ detail: '인증이 만료됐어요.' }, 401);
+      signedIn = true; return response({ ok: true });
+    }
+    if (url === '/api/auth/me') return signedIn ? response({ id: 'u', name: '학습자' }) : response({}, 401);
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/pilot-pass') return response({ status: 'none' });
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    assert.equal(document.querySelector('.auth-form'), null);
+    assert.ok(document.querySelector('.google-login a[href="/google-login-privacy.html"]'));
+    assert.equal(credentials.length, 0);
+    await React.act(async () => { await callback({ credential: 'synthetic-first' }); });
+    assert.match(document.querySelector('.google-login [role=alert]').textContent, /만료/);
+    await React.act(async () => { document.querySelector('.google-login > button').click(); await tick(); });
+    assert.deepEqual(nonces, ['nonce-1', 'nonce-2']);
+    await React.act(async () => { await callback({ credential: 'synthetic-second' }); await tick(); });
+    assert.deepEqual(credentials, [{ credential: 'synthetic-first' }, { credential: 'synthetic-second' }]);
+    assert.ok(document.querySelector('.practice-home'));
+  } finally { delete window.google; history.replaceState({}, '', '/'); }
 });
