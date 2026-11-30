@@ -34,6 +34,7 @@
 }
 .learning .learn-scene-short { min-height: 135px; aspect-ratio: 3.45; }
 .learning .learn-scene[data-lesson="shop"] { background: #f6d7a5; }
+.learning .learn-scene[data-lesson="opinion-reason"],
 .learning .learn-scene[data-lesson="directions"] { background: #cbe4d7; }
 .learning .learn-scene[data-lesson="dessert-check"] { background: #efd2db; }
 .learning .learn-scene:has(.learn-scene-icon) { position: relative; }
@@ -81,6 +82,7 @@
 .learning.learn-library dt { font-weight: 700; margin-top: 12px; }
 .learning.learn-library dd { margin-left: 0; overflow-wrap: anywhere; }
 .learning .learn-actions { display: grid; gap: 11px; margin: 14px 0 8px; }
+.learning #opinion-answer { width: 100%; min-height: 5em; padding: 10px; font: inherit; resize: vertical; }
 .learning .learn-action, .learning .learn-secondary, .learning .learn-back {
   min-height: 44px;
   padding: 8px 14px;

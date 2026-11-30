@@ -10,6 +10,7 @@ TOPICS = {
     'food': "What's a meal you could eat every day without getting tired of it?",
     'hobbies': 'What do you like to do in your free time?',
     'work': 'What does a typical weekday look like for you?',
+    'opinion-transfer': "Our neighbors are planning a picnic. Which would you pick for us, the park or the beach, and why?",
     'random': None,
 }
 
@@ -17,6 +18,7 @@ TOPICS = {
 TOPIC_TITLES = {
     "daily": "오늘의 일상", "travel": "가고 싶은 여행지", "food": "좋아하는 음식",
     "hobbies": "여가 시간과 취미", "work": "평일 일과",
+    "opinion-transfer": "이웃 소풍 장소 고르기",
 }
 
 
@@ -31,7 +33,7 @@ def starter_node(state):
         if turn.result:
             return turn.result
         # The first turn has no prior utterance to react to; only later turns use free generation.
-        selected = choice(list(TOPIC_TITLES)) if topic == "random" else topic
+        selected = choice(("daily", "travel", "food", "hobbies", "work")) if topic == "random" else topic
         reply = TOPICS[selected]
         if conv.title is None:
             conv.title = TOPIC_TITLES[selected]

@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Re
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from app import learning, learning_cards, learning_review
+from app import learning, learning_cards, learning_review, pilot_pass
+from app.learning_lesson import OPINION_REASON
 from app.api import user_id
 from app.learning_stage_two import Variant
 
@@ -17,6 +18,10 @@ router = APIRouter(prefix='/api/learning')
 class Start(BaseModel):
     lesson: str = Field(min_length=1, max_length=32)
     variant: Variant | None = None
+
+
+class TextAnswer(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class Confirmation(BaseModel):
@@ -76,6 +81,16 @@ def home(uid: str = Depends(user_id)):
     return learning.home(UUID(uid))
 
 
+@router.get('/pilot-pass')
+def my_pilot_pass(uid: str = Depends(user_id)):
+    return pilot_pass.status(UUID(uid))
+
+
+@router.put('/pilot-pass/starts/{rid}')
+def start_pilot(rid: UUID, uid: str = Depends(user_id)):
+    return learning.start(UUID(uid), rid, OPINION_REASON['lesson_id'], pilot=True)
+
+
 @router.put('/starts/{rid}')
 def start(rid: UUID, body: Start, uid: str = Depends(user_id)):
     return learning.start(UUID(uid), rid, body.lesson, body.variant)
@@ -104,6 +119,11 @@ async def submit(aid: UUID, rid: UUID, request: Request, followup: bool = False,
                  review_transcript: bool = False, uid: str = Depends(user_id)):
     return await run_in_threadpool(learning.submit, UUID(uid), aid, rid, await request.body(), followup, question,
                                    review_transcript=review_transcript)
+
+
+@router.put('/attempts/{aid}/turns/{rid}/text')
+def submit_text(aid: UUID, rid: UUID, body: TextAnswer, uid: str = Depends(user_id)):
+    return learning.submit(UUID(uid), aid, rid, body.text)
 
 
 @router.put('/attempts/{aid}/followup/skip')

@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import re
+from threading import Barrier
 from types import SimpleNamespace
 import uuid
 
@@ -9,7 +11,7 @@ import pytest
 from sqlalchemy import event, select, update
 
 from app import api, conversation
-from app.db.models import Conversation, ConversationTurn, Rating, Report, User
+from app.db.models import Conversation, ConversationTurn, LearningAttempt, Rating, Report, User
 from app.mock_exam.privacy import audio_store, sign_recovery_token
 from app.settings import get_settings
 
@@ -56,7 +58,49 @@ def test_create_accepts_an_optional_manual_title(web, monkeypatch):
     assert web.post('/api/conversations').status_code == 201
     assert web.post('/api/conversations', json={'title': '  회화 연습  '}).status_code == 201
     assert web.post('/api/conversations', json={'title': '  '}).status_code == 400
-    assert calls == [{'user_id': uid}, {'title': '회화 연습', 'user_id': uid}]
+    assert calls == [{'title': None, 'user_id': uid}, {'title': '회화 연습', 'user_id': uid}]
+
+
+def test_transfer_validates_attempt_and_replays_even_after_response_loss(web, pg_db):
+    _, scope = pg_db
+    uid, other = uuid.uuid4(), uuid.uuid4()
+    api.app.dependency_overrides[api.user_id] = lambda: str(uid)
+    completed = datetime.now(timezone.utc)
+    with scope() as session:
+        session.add_all([User(id=uid), User(id=other)])
+        session.flush()
+        attempts = []
+        for owner, lesson, finished in [(uid, 'opinion-reason', completed), (other, 'opinion-reason', completed),
+                                         (uid, 'opinion-reason', None), (uid, 'cafe', completed)]:
+            aid = uuid.uuid4()
+            session.add(LearningAttempt(id=aid, user_id=owner, request_id=uuid.uuid4(),
+                                        lesson=lesson, definition={}, completed_at=finished))
+            attempts.append(aid)
+    valid, foreign, unfinished, wrong_lesson = attempts
+
+    def post(key):
+        return web.post('/api/conversations', headers={'Idempotency-Key': str(key)})
+
+    for key, status in [(foreign, 404), (uuid.uuid4(), 404), (unfinished, 409), (wrong_lesson, 409), ('bad', 422)]:
+        assert post(key).status_code == status
+    assert web.get('/api/conversations').json() == []
+    gate = Barrier(2)
+
+    def start():
+        gate.wait(timeout=5)
+        result = post(valid)
+        assert result.status_code == 201
+        return result.json()['id']
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(start) for _ in range(2)]
+        cid = first.result()
+        assert second.result() == cid
+    assert [entry['id'] for entry in web.get('/api/conversations').json()] == [cid]
+    assert web.delete(f'/api/conversations/{cid}').status_code == 200
+    assert post(valid).status_code == 410
+    assert web.get('/api/conversations').json() == []
+    assert web.post('/api/conversations').json()['id'] != web.post('/api/conversations').json()['id']
 
 
 def test_empty_voice_and_provider_failure_have_safe_explanations(web, monkeypatch):
@@ -239,3 +283,35 @@ def test_exam_recovery_cannot_reuse_account_token(web):
     assert web.get('/api/exam/session').status_code == 404
     assert web.post('/api/exam/recover', json={'token': sign_recovery_token(f'account:{uuid.uuid4()}', ttl_seconds=60)}).status_code == 400
     assert web.post('/api/exam/session', json={'consent': False}).status_code == 400
+
+
+@pytest.mark.parametrize('entry', ['legacy', 'recover', 'start'])
+def test_exam_credentials_are_scoped_and_survive_account_logout(web, monkeypatch, entry):
+    from app import exam_api
+
+    sid = str(uuid.uuid4())
+    token = sign_recovery_token(sid, ttl_seconds=3600)
+    monkeypatch.setattr(exam_api.repo, 'get_session', lambda key: {'id': key, 'status': 'completed'})
+    if entry == 'legacy':
+        web.cookies.set('talky_exam', token, domain='testserver.local', path='/')
+        response = web.get('/')
+        assert response.headers['referrer-policy'] == 'no-referrer'
+        assert response.headers['cache-control'] == 'no-store'
+    elif entry == 'recover':
+        response = web.post('/api/exam/recover', json={'token': token})
+        assert response.status_code == 200
+    else:
+        monkeypatch.setattr(exam_api, 'list_approved_sets', lambda: [SimpleNamespace(id='example', version=1)])
+        monkeypatch.setattr(exam_api.repo, 'create_session', lambda **_: {'id': sid})
+        response = web.post('/api/exam/session', json={'consent': True})
+        assert response.status_code == 201
+
+    web.cookies.set(api.COOKIE, 'account-session', domain='testserver.local', path='/')
+    logout = web.post('/api/auth/logout')
+    assert logout.request.headers['cookie'] == f'{api.COOKIE}=account-session'
+    assert logout.status_code == 200
+    assert not web.get('/api/auth/me').request.headers.get('cookie')
+    retried = []
+    monkeypatch.setattr(exam_api, 'retry_report', retried.append)
+    assert web.post('/api/exam/retry-report').status_code == 200
+    assert retried == [sid]

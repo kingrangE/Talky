@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app import conversation as queue
+from app.api import Starter, public_turn
 from app.auth import register_user
 from app.db import repo
 from app.db.models import Message
@@ -84,14 +85,29 @@ def test_food_opens_with_a_standalone_question_instead_of_an_invented_reaction(c
     assert queue.get_turn(rid, uid)['result']['ai_reply'] == "What's a meal you could eat every day without getting tired of it?"
 
 
-@pytest.mark.parametrize('topic', ['daily', 'travel', 'food', 'hobbies', 'work', 'random'])
+def test_opinion_transfer_catalog_opens_with_a_new_choice_and_reason():
+    assert set(Starter.model_json_schema()['properties']['topic']['enum']) == set(starters.TOPICS)
+    topic = Starter(topic='opinion-transfer').topic
+    assert starters.TOPIC_TITLES[topic] == '이웃 소풍 장소 고르기'
+    assert starters.TOPICS[topic] == (
+        'Our neighbors are planning a picnic. Which would you pick for us, the park or the beach, and why?'
+    )
+
+
+@pytest.mark.parametrize('topic', starters.TOPICS)
 def test_each_topic_begins_with_a_reviewed_question_and_retry_reuses_it(chat, topic):
     uid, cid, calls = chat
     rid = str(uuid.uuid4())
     queue.submit_turn(request_id=rid, conversation_id=cid, user_id=uid, starter_topic=topic)
+    receipt = public_turn(queue.get_turn(rid, uid))
+    assert receipt.get('starter_preview') == (starters.TOPICS[topic] if topic == 'opinion-transfer' else None)
+    assert 'starter_preview' not in public_turn({**queue.get_turn(rid, uid), 'status': 'failed'})
+    assert not receipt['result'] and not repo.load_messages(cid, uid)
     job = queue.claim_turn()
     queue.process_turn(job)
-    first = queue.get_turn(rid, uid)['result']
+    saved = public_turn(queue.get_turn(rid, uid))
+    assert 'starter_preview' not in saved
+    first = saved['result']
     assert first['ai_reply'] in {question for question in starters.TOPICS.values() if question}
     if topic != 'random':
         assert first['ai_reply'] == starters.TOPICS[topic]

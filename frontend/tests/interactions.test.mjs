@@ -55,6 +55,26 @@ test('selecting a topic starts with an assistant message and leaves manual input
   assert.match(document.querySelector('.assistant-message').textContent, /한국어로 확인하기/);
 });
 
+test('the accepted transfer question stays visible exactly once when the worker publishes it', async () => {
+  const question = 'Which place would you choose, and why?';
+  const receipt = { id: 'r1', conversation_id: 'c1', status: 'queued', starter_topic: 'opinion-transfer',
+    starter_preview: question, result: {} };
+  let published = false;
+  globalThis.fetch = async () => response({ id: 'c1', messages: published
+    ? [{ id: 'm1', role: 'assistant', content: question }] : [],
+    turns: [published ? { ...receipt, status: 'completed', result: { assistant_message_id: 'm1' } } : receipt] });
+  await React.act(async () => { root.render(React.createElement(Conversation, { cid: 'c1', user: { id: 'u1' } })); await tick(); });
+  const questions = () => [...document.querySelectorAll('.assistant-message [lang="en"]')].map(p => p.textContent);
+  assert.deepEqual(questions(), [question]);
+  assert.equal(document.querySelector('.reply-audio'), null);
+  assert.ok(document.querySelector('.composer-note').textContent.includes('이전 요청'));
+  published = true;
+  await React.act(async () => { window.dispatchEvent(new Event('focus')); await tick(); });
+  assert.deepEqual(questions(), [question]);
+  assert.ok(document.querySelector('.message-disclosure').open);
+  assert.ok(document.querySelector('.reply-audio'));
+});
+
 test('a stale screen receives an update notice without an automatic reload', async () => {
   const script = document.createElement('script'); script.type = 'module'; script.src = '/assets/index-previous.js'; document.head.append(script);
   globalThis.fetch = async () => new Response(JSON.stringify({ id: 'c1', title: '업데이트', messages: [], turns: [] }),
@@ -1200,5 +1220,198 @@ test('card review recovers a lost start, hides the source, and returns to the su
     await click('‹ 카드로 돌아가기');
     assert.equal(document.querySelector('.learn-card-list button').textContent, other.expression);
     assert.equal(new URLSearchParams(location.search).get('card'), null);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('Q11 survives login and transfers one text lesson to one conversation across retries and returns', async () => {
+  history.replaceState({}, '', '/?exam=exam-secret');
+  let signedIn = false, completed = false;
+  const chatKeys = [];
+  const lesson = { ...cafeView, lesson_id: 'opinion-reason', success: '완료' };
+  const startCalls = [], textCalls = [], starterCalls = [];
+  const answer = 'I prefer vegetables because we can share them.';
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/login') { signedIn = true; return response({}); }
+    if (url === '/api/auth/me') return signedIn ? response({ id: 'user', name: '테스트' }) : response({}, 401);
+    if (url.startsWith('/api/exam/')) {
+      if (url.endsWith('/session')) return response({ recovery_token: 'exam-secret', report: { status: 'partial',
+        payload: { items: [{ question_number: 5, score: 0 }, { question_number: 11, question_type: 'express_opinion', transcript: 'exam-private' }] } } });
+      return response({});
+    }
+    assert.doesNotMatch(location.href + url + (options.body || ''), /exam-secret|exam-private/);
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url.startsWith('/api/learning/starts/')) {
+      assert.deepEqual(JSON.parse(options.body), { lesson: 'opinion-reason' });
+      startCalls.push(url);
+      return startCalls.length === 1 ? response({ detail: '다시 시도' }, 503) : response(lesson);
+    }
+    if (url === '/api/learning/attempts/fixture') return response({ ...lesson, completed, completion: completed ? 'independent' : null });
+    if (url.endsWith('/text')) {
+      assert.deepEqual(JSON.parse(options.body), { text: answer });
+      textCalls.push(url);
+      if (textCalls.length === 1) throw new Error('lost response');
+      completed = true;
+      return response({ id: 'turn', status: 'evaluated', result: { outcome: 'achieved' } });
+    }
+    if (url === '/api/conversations') {
+      chatKeys.push(options.headers['Idempotency-Key']);
+      if (chatKeys.length === 1) throw new Error('lost chat creation response');
+      return response({ id: 'chat' });
+    }
+    if (url.endsWith('/starter')) {
+      assert.deepEqual(JSON.parse(options.body), { topic: 'opinion-transfer' });
+      starterCalls.push(url);
+      return starterCalls.length === 1 ? response({ detail: '접수 확인 필요' }, 503) : response({ id: 'starter' });
+    }
+    if (url === '/api/conversations/chat') return response({ id: 'chat', messages: [], turns: [] });
+    throw new Error('unexpected request ' + url);
+  };
+  const click = async label => React.act(async () => {
+    const button = [...document.querySelectorAll('button')].find(b => b.textContent === label);
+    assert.ok(button, label); button.click(); await tick();
+  });
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await click('로그인하고 의견과 이유 수업 시작');
+    assert.ok(document.querySelector('.auth-form')); assert.equal(startCalls.length, 0);
+    await React.act(async () => {
+      document.querySelector('.auth-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await tick();
+    });
+    await click('다시 불러오기');
+    assert.equal(startCalls.length, 2); assert.equal(startCalls[0], startCalls[1]);
+    const input = document.querySelector('#opinion-answer');
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, answer);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('답변 보내기'); assert.equal(input.value, answer);
+    await click('답변 보내기'); assert.equal(textCalls.length, 2); assert.equal(textCalls[0], textCalls[1]);
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+    const transfer = '새 상황에서 자유대화로 연습하기';
+    await React.act(async () => { const button = cafeButton(transfer); button.click(); button.click(); await tick(); });
+    await click(transfer); await click(transfer);
+    assert.equal(starterCalls.length, 2); assert.equal(starterCalls[0], starterCalls[1]);
+    await click('‹ 수업 결과로 돌아가기'); await click(transfer);
+    assert.equal(starterCalls.length, 3); assert.equal(new Set(starterCalls).size, 1);
+    assert.deepEqual(chatKeys, Array(4).fill('fixture'));
+    await click('‹ 수업 결과로 돌아가기'); await click('‹ 시험 결과로 돌아가기');
+    assert.ok(document.querySelector('.exam-report'));
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('an independent lesson starts from learning home and Q5 alone offers no exam transfer', async () => {
+  history.replaceState({}, '', '/?exam=1');
+  let starts = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/exam/quota') return response({});
+    if (url === '/api/exam/session') return response({ report: { status: 'partial',
+      payload: { items: [{ question_number: 5, question_type: 'respond_question', score: 0 }] } } });
+    if (url === '/api/learning') return response({ route: [], next_lesson: null });
+    const lesson = { ...cafeView, lesson_id: 'opinion-reason' };
+    if (url.startsWith('/api/learning/starts/')) {
+      assert.deepEqual(JSON.parse(options.body), { lesson: 'opinion-reason' });
+      starts++; return response(lesson);
+    }
+    if (url === '/api/learning/attempts/fixture') return response(lesson);
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    assert.ok(document.querySelector('.exam-report'));
+    assert.doesNotMatch(document.querySelector('.exam-report').textContent, /의견과 이유 수업 시작/);
+    await React.act(async () => {
+      [...document.querySelectorAll('nav button')].find(b => b.textContent === '회화 학습').click();
+      await tick();
+    });
+    await React.act(async () => { cafeButton('의견과 이유 수업 시작').click(); await tick(); });
+    assert.ok(document.querySelector('#opinion-answer'));
+    assert.equal(cafeButton('‹ 시험 결과로 돌아가기'), undefined);
+    assert.equal(starts, 1);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('failed typed evaluation restores the submitted answer on return and retries with a fresh turn', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture');
+  const submissions = [];
+  let turn = null;
+  const answer = 'Flowers would attract butterflies.';
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView, lesson_id: 'opinion-reason', turn });
+    if (url.endsWith('/text')) {
+      submissions.push({ url, text: JSON.parse(options.body).text });
+      turn = { id: url.split('/').at(-2), status: 'failed', transcript: null, result: { error_code: 'processing_failed' } };
+      return response(turn);
+    }
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    const input = document.querySelector('#opinion-answer');
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, answer);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await React.act(async () => { cafeButton('답변 보내기').click(); await tick(); });
+    await React.act(async () => { root.render(null); await tick(); });
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    assert.equal(document.querySelector('#opinion-answer').value, answer);
+    assert.match(document.querySelector('.learning [role=status]').textContent, /글로 쓴 답변.*다시 보내/);
+    await React.act(async () => { cafeButton('답변 보내기').click(); await tick(); });
+    assert.deepEqual(submissions.map(s => s.text), [answer, answer]);
+    assert.notEqual(submissions[0].url, submissions[1].url);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('guests can find the practice sequence and sign in without reserving a pilot session', async () => {
+  history.replaceState({}, '', '/?practice=1');
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push([url, options.method]);
+    return response({}, 401);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    const main = document.querySelector('.practice-home');
+    assert.equal(document.activeElement, main.querySelector('h1'));
+    assert.equal(main.querySelector('ol').children.length, 3);
+    assert.equal(main.querySelector('a.primary').getAttribute('href'), '/?exam=1');
+    assert.equal(main.querySelector('a.quiet').getAttribute('href'), '/?practice=login');
+    assert.deepEqual(requests, [['/api/auth/me', undefined]]);
+  } finally { history.replaceState({}, '', '/'); }
+});
+
+test('a pass holder explicitly starts or resumes with one request ID after a lost response', async () => {
+  history.replaceState({}, '', '/?practice=1');
+  const starts = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/pilot-pass') return response({ status: 'active', remaining: 2, expires_at: '2026-12-04T15:00:00Z' });
+    if (url.startsWith('/api/learning/pilot-pass/starts/')) {
+      assert.equal(options.method, 'PUT'); assert.equal(options.body, undefined);
+      starts.push(url);
+      if (starts.length === 1) throw new Error('response lost');
+      return response({ id: 'fixture', pilot: true });
+    }
+    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView, pilot: true, lesson_id: 'opinion-reason' });
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    assert.match(document.querySelector('.practice-home').textContent, /남은 회차 2회/);
+    assert.equal(starts.length, 0);
+    const button = [...document.querySelectorAll('.practice-block button')].find(b => b.textContent.includes('이어하기'));
+    await React.act(async () => { button.click(); button.click(); await tick(); });
+    assert.equal(starts.length, 1);
+    assert.ok(document.querySelector('.practice-home [role=alert]'));
+    await React.act(async () => { button.click(); await tick(); });
+    assert.deepEqual(starts, [starts[0], starts[0]]);
+    assert.equal(new URLSearchParams(location.search).get('lesson'), 'fixture');
+    assert.ok(document.querySelector('.learning a[href="/?practice=1"]'));
   } finally { history.replaceState({}, '', '/'); }
 });

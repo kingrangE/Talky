@@ -23,6 +23,26 @@ CAFE = {
 
 CHECK = 'dessert-check'
 
+OPINION_REASON = {
+    'lesson_id': 'opinion-reason', 'version': 1, 'scene': '동네 정원', 'role': '정원 모임 친구',
+    'title': '의견과 이유 말하기', 'goal': '모임에서 꽃과 채소 중 무엇을 심으면 좋을지 고르고 이유를 하나 말해 보세요.',
+    'success': '무엇을 심고 싶은지와 그 이유를 전했어요!',
+    'line': 'We have one empty spot in our garden. Should we plant flowers or vegetables there? Why?',
+    'action': 'give_opinion_reason',
+    'criteria': (
+        'Pass an English preference for flowers or vegetables with at least one relevant supporting reason. '
+        'Accept short answers, indirect choices, and reasons in a separate sentence without “because”. '
+        'Retry a choice alone, a reason with no clear preference, circular explanations, or an unrelated answer. '
+        'If only the reason is missing, ask the learner in Korean to add what their choice would make possible.'
+    ),
+    'examples': ['Flowers would bring bees to the garden.', 'I’d plant vegetables. We could share the harvest.'],
+    'hints': [
+        {'label': '상황', 'text': '정원에 한 자리만 남았어요. 어떤 식물을 고를지, 그러면 무엇이 좋을지 떠올려 보세요.', 'lang': 'ko'},
+        {'label': '문장 시작', 'text': 'I’d plant … because …', 'lang': 'en'},
+        {'label': '예문', 'text': 'I’d plant vegetables. We could share the harvest.', 'lang': 'en'},
+    ],
+}
+
 CATALOG = (
     {
         **CAFE, 'lesson_id': 'cafe', 'version': 2, 'scene': '카페', 'role': '카페 점원',

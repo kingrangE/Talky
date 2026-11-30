@@ -101,25 +101,21 @@ def get_conversation_prompt(conversation_id: str, user_id: str | uuid.UUID) -> d
 
 
 def create_conversation(title: str | None = None, *, user_id: str | uuid.UUID) -> str:
-    user_id = _to_uuid(user_id)
+    with session_scope() as session:
+        return str(new_conversation(session, title=title, user_id=user_id).id)
+
+
+def new_conversation(session, *, title, user_id) -> Conversation:
     from app.db.seed import seed_prompt_v1
 
-    with session_scope() as s:
-        seed_prompt_v1(s, user_id)
-    prompt = get_active_prompt(user_id)
-    if prompt is None:
-        raise ValueError("Active system prompt not found for user")
-    references = common_references()
-    with session_scope() as s:
-        conv = Conversation(
-            user_id=user_id,
-            title=title,
-            prompt_version_id=_to_uuid(prompt["id"]) if prompt else None,
-            common_prompt_refs=references,
-        )
-        s.add(conv)
-        s.flush()
-        return str(conv.id)
+    user_id = _to_uuid(user_id)
+    prompt = seed_prompt_v1(session, user_id)
+    _hydrate_prompt(_prompt_record(prompt))
+    conv = Conversation(user_id=user_id, title=title, prompt_version_id=prompt.id,
+                        common_prompt_refs=common_references())
+    session.add(conv)
+    session.flush()
+    return conv
 
 
 def list_conversations(user_id: str | uuid.UUID, *, offset: int = 0, limit: int = 50) -> list[dict[str, Any]]:

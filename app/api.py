@@ -5,9 +5,9 @@ from time import monotonic
 from uuid import UUID
 import logging
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
 from app import auth, conversation
+from app.conversation_starters import TOPICS
 from app.db import repo
-from app.db.models import ConversationTurn, Message, User
+from app.db.models import Conversation, ConversationTurn, Message, User
 from app.db.postgres import get_engine, session_scope
 from app.mock_exam.privacy import audio_store, sign_recovery_token, verify_recovery_token
 from app.settings import get_settings
@@ -47,12 +48,18 @@ async def boundary(request: Request, call_next):
             request._body = bytes(data)
             request.state.body_receive_ms = (monotonic() - receive_started) * 1000
         response = await call_next(request)
+        if request.url.path in {'/api/auth/me', '/api/auth/logout'}:
+            migrate_root_cookie(request, response)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         if WEB_BUILD:
             response.headers['X-Talky-Web-Build'] = WEB_BUILD
         return response
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path in {'/', '/index.html'}:
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        migrate_root_cookie(request, response)
+    return response
 
 
 @app.exception_handler(ValueError)
@@ -144,12 +151,22 @@ class Title(BaseModel):
 
 
 @app.post('/api/conversations', status_code=201)
-def create(body: Title | None = None, uid: str = Depends(user_id)):
-    if body is None:
-        return {'id': repo.create_conversation(user_id=uid)}
-    title = body.title.strip()
-    if not title:
+def create(body: Title | None = None, uid: str = Depends(user_id),
+           idempotency_key: Annotated[UUID | None, Header()] = None):
+    title = body.title.strip() if body else None
+    if title == '':
         raise ValueError('대화 제목을 입력해 주세요.')
+    if idempotency_key is not None:
+        from app import learning
+        with session_scope() as session:
+            attempt = learning.owned(session, UUID(uid), idempotency_key, lock=True)
+            if attempt.lesson != learning.OPINION_REASON['lesson_id'] or attempt.completed_at is None:
+                raise HTTPException(409, '의견과 이유 수업을 마친 뒤 자유대화를 시작해 주세요.')
+            if attempt.transfer_conversation_id is None:
+                attempt.transfer_conversation_id = repo.new_conversation(session, user_id=uid, title=title).id
+            elif session.get(Conversation, attempt.transfer_conversation_id) is None:
+                raise HTTPException(410, '이 수업에서 시작한 자유대화는 이미 삭제됐어요.')
+            return {'id': str(attempt.transfer_conversation_id)}
     return {'id': repo.create_conversation(title=title, user_id=uid)}
 
 
@@ -161,6 +178,8 @@ def public_turn(turn):
             turn['result'].get('speech', {}).get('status') == 'ready' or (
                 turn['status'] == 'processing' and turn['result'].get('speech', {}).get('status') == 'generating'
                 and turn['result']['speech'].get('attempt') == turn['attempt'])),
+        **({'starter_preview': TOPICS['opinion-transfer']} if turn.get('starter_topic') == 'opinion-transfer'
+           and turn['status'] in ('queued', 'processing') and not turn['result'].get('assistant_message_id') else {}),
         'starter_topic': turn.get('starter_topic'),
         'error_message': failure_message(turn['error_code']) if turn['status'] == 'failed' else None}
 
@@ -211,7 +230,7 @@ class TextTurn(BaseModel):
 
 
 class Starter(BaseModel):
-    topic: Literal['daily', 'travel', 'food', 'hobbies', 'work', 'random']
+    topic: Literal['daily', 'travel', 'food', 'hobbies', 'work', 'opinion-transfer', 'random']
 
 
 @app.put('/api/conversations/{cid}/turns/{rid}/starter')
@@ -321,7 +340,7 @@ def rating(cid: UUID, body: Rating, uid: str = Depends(user_id)):
 
 
 # Register API routes before the static frontend mount.
-from app.exam_api import router as exam_router
+from app.exam_api import migrate_root_cookie, router as exam_router
 from app.learning_api import router as learning_router
 app.include_router(exam_router)
 app.include_router(learning_router)

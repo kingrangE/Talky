@@ -282,3 +282,15 @@ th, td { text-align: left; padding: 12px; border: 1px solid #b6c6bc; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+.practice-home { width: min(100%, 760px); margin: 0 auto; padding: clamp(20px, 5vw, 48px); overflow-y: auto; max-height: 100%; }
+.practice-home h1 { margin: 0; font-size: clamp(1.85rem, 5vw, 2.5rem); }
+.practice-home p { line-height: 1.6; overflow-wrap: anywhere; }
+.practice-block { border-top: 1px solid var(--line); padding: 20px 0 8px; margin-top: 20px; }
+.practice-block h2 { margin: 0 0 14px; font-size: 1.25rem; }
+.practice-block ol { padding-left: 1.6em; }
+.practice-block li { margin: 0 0 12px; padding-left: 4px; }
+.practice-block li p { margin: 2px 0; color: var(--muted); }
+.practice-block a, .practice-block button { min-height: 44px; }
+
+.practice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

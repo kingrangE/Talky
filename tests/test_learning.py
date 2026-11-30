@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from langsmith import get_tracing_context
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 
 from app import conversation, learning, learning_evaluation
@@ -17,7 +18,7 @@ from app.api import app
 from app.audio import google_stt, neural2, stt_engine
 from app.db.job_notifications import JobListener
 from app.db.models import LearningAttempt, LearningTurn, PendingAudioDeletion
-from app.learning_lesson import CAFE, CATALOG, CHECK, LESSONS, validate_catalog
+from app.learning_lesson import CAFE, CATALOG, CHECK, LESSONS, OPINION_REASON, validate_catalog
 from app.mock_exam import worker
 from app.mock_exam.privacy import EncryptedAudioStore
 from app.mock_exam.repository import referenced_audio_paths
@@ -86,6 +87,64 @@ def process(kind):
     assert job['kind'] == kind
     worker._process_job(job)
     return job
+
+
+def test_opinion_reason_direct_voice_keeps_curriculum_order(cafe, monkeypatch):
+    owner, _, _, _ = cafe
+    before = owner.get('/api/learning').json()
+    key = uuid4()
+    path = start(owner, key, 'opinion-reason')
+    assert start(owner, key, 'opinion-reason') == path
+    scene = owner.get(path).json()
+    assert scene['lesson_id'] == 'opinion-reason' and scene['scene'] == '동네 정원'
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: ('Flowers would attract butterflies.', 'en', False))
+    model(monkeypatch, dict(choice_category='flowers', choice_quote='Flowers', reason_type='supporting', reason_quote='would attract butterflies'))
+    assert owner.put(receipt(path), content=WAV).status_code == 200
+    process('learning')
+    completed = owner.get(path).json()
+    assert completed['completed'] and completed['next_course'] is None
+    assert owner.get('/api/learning').json() == before
+
+
+def test_opinion_reason_text_replay_retry_and_completion(cafe, monkeypatch):
+    owner, other, _, _ = cafe
+    path = start(owner, lesson='opinion-reason')
+    url = receipt(path) + '/text'
+    answer = {'text': 'Vegetables.'}
+    assert other.put(url, json=answer).status_code == 404
+    assert owner.put(receipt(start(owner)) + '/text', json=answer).status_code == 409
+    for invalid in (' ', 'x' * 4001, 'x\x00x'):
+        assert owner.put(url, json={'text': invalid}).status_code == 422
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: pytest.fail('typed answer used STT'))
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
+    model(monkeypatch, dict(choice_category='vegetables', choice_quote='Vegetables', reason_type='missing', reason_quote=None))
+    first = owner.put(url, json=answer).json()
+    assert first['status'] == 'queued' and first['transcript'] == answer['text']
+    assert owner.put(url, json=answer).json() == first
+    assert owner.put(url, json={'text': 'Flowers.'}).status_code == 409
+    assert owner.put(url.removesuffix('/text'), content=WAV).status_code == 409
+    process('learning')
+    retried = owner.get(path).json()
+    assert not retried['completed']
+    feedback = retried['turn']['result']
+    assert feedback['outcome'] == 'retry' and feedback['action_id'] is None
+    assert feedback['guidance'] == '고른 식물을 심으면 어떤 점이 좋을지 이유를 하나 덧붙여 보세요.'
+    assert feedback['suggested_expression'] == 'Flowers would bring bees to the garden.'
+    sentence = 'Vegetables would give us fresh food.'
+    model(monkeypatch, dict(choice_category='vegetables', choice_quote='Vegetables', reason_type='supporting', reason_quote='give us fresh food'))
+    final_url = receipt(path) + '/text'
+    assert owner.put(final_url, json={'text': sentence}).status_code == 200
+    process('learning')
+    completed = owner.get(path).json()
+    assert completed['completed'] and completed['completion'] == 'independent'
+    feedback = completed['turn']['result']
+    assert feedback['guidance'] == OPINION_REASON['success'] and feedback['suggested_expression'] is None
+    assert feedback['evidence'] == 'give us fresh food'
+    assert owner.put(final_url, json={'text': sentence}).json() == completed['turn']
+    assert set(completed['turn']['result']) == {
+        'outcome', 'action_id', 'evidence', 'guidance', 'suggested_expression', 'completion',
+    }
 
 
 def test_owned_idempotent_start_and_completion(cafe, monkeypatch):
@@ -417,6 +476,49 @@ def test_verdict_requires_approved_action_and_contiguous_evidence(monkeypatch):
     with pytest.raises(ValueError) as exc:
         learning_evaluation.evaluate(CAFE, TRANSCRIPT, 'en')
     assert exc.value.code == 'response_invalid'
+
+
+@pytest.mark.parametrize(('choice', 'kind', 'reason'), [
+    ('Flowers', 'supporting', 'attract butterflies'),
+    ('Flowers', 'supporting', 'Flowers.'),
+    ('Flowers', 'supporting', 'Flowers'),
+    ('Flowers', 'supporting', '.'),
+    ('Trees', 'supporting', 'Flowers'),
+    ('Flowers', 'restatement', 'I choose flowers'),
+    ('Flowers', 'unrelated', 'the bus was late'),
+    (None, 'missing', None),
+])
+def test_opinion_requires_two_grounded_semantic_claims(monkeypatch, choice, kind, reason):
+    model(monkeypatch, dict(choice_category='flowers', choice_quote=choice, reason_type=kind, reason_quote=reason))
+    reply = learning_evaluation.evaluate(OPINION_REASON, 'Flowers. I choose flowers. Yesterday the bus was late.', 'en')
+    assert reply.outcome == 'retry' and reply.action_id is None
+    assert reply.guidance in (OPINION_REASON['goal'], '고른 식물을 심으면 어떤 점이 좋을지 이유를 하나 덧붙여 보세요.')
+    assert reply.suggested_expression == OPINION_REASON['examples'][0]
+    assert all(word.isascii() for word in reply.suggested_expression.split())
+
+
+def test_opinion_outside_choices_cannot_pass_with_a_grounded_benefit(monkeypatch):
+    model(monkeypatch, dict(choice_category='other_or_unclear', choice_quote='trees',
+                            reason_type='supporting', reason_quote='They give us shade'))
+    verdict = learning_evaluation.evaluate(OPINION_REASON, 'I would plant trees. They give us shade.', 'en')
+    assert verdict.outcome == 'retry' and verdict.action_id is None
+    assert verdict.guidance == OPINION_REASON['goal']
+
+
+def test_opinion_mixed_language_coaches_in_korean_with_english_example(monkeypatch):
+    monkeypatch.setattr(learning_evaluation, 'get_structured_llm', lambda *_a, **_kw: pytest.fail('mixed-language model call'))
+    reply = learning_evaluation.evaluate(OPINION_REASON, 'Flowers because 향기가 좋아요.', 'en')
+    assert reply.outcome == 'retry' and reply.action_id is None
+    assert reply.guidance == '고른 식물과 그 이유를 모두 영어로 말해 보세요.'
+    assert reply.suggested_expression == 'Flowers would bring bees to the garden.'
+
+
+def test_learning_evidence_grammar_preserves_server_limit():
+    schema = learning_evaluation.Verdict
+    assert 'maxLength' not in schema.model_json_schema()['properties']['evidence']
+    assert len(schema(**{**VERDICT, 'evidence': 'a' * 4000}).evidence) == 4000
+    with pytest.raises(ValidationError):
+        schema(**{**VERDICT, 'evidence': 'a' * 4001})
 
 
 # Expected outcomes were assigned by reading each utterance in its scene.
@@ -872,3 +974,92 @@ def test_cafe_attempt_reports_configured_processing_providers(cafe, monkeypatch)
     assert owner.get(start(owner)).json()['processing_providers'] == {
         'stt': 'Google Cloud Speech-to-Text (Chirp 3)', 'evaluation': 'NVIDIA',
     }
+
+
+def test_pilot_three_successes_separate_from_free_and_concurrent_replays(cafe, monkeypatch):
+    from app import pilot_pass
+
+    owner, other, _, _ = cafe
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
+    api = '/api/learning/pilot-pass'
+    uid = UUID(owner.get('/api/auth/me').json()['id'])
+    free_key = uuid4()
+    free = start(owner, free_key, 'opinion-reason')
+    with TestClient(app) as guest:
+        assert guest.get(api).status_code == 401
+        assert guest.put(f'{api}/starts/{uuid4()}').status_code == 401
+    assert owner.put(f'{api}/starts/{uuid4()}').status_code == 409
+    issued = pilot_pass.manage('issue', uid)
+    assert issued == pilot_pass.manage('issue', uid)
+    assert issued['remaining'] == 3
+    assert other.get(api).json()['status'] == 'none'
+    assert other.put(f'{api}/starts/{uuid4()}').status_code == 409
+    assert owner.put(f'{api}/starts/{free_key}').status_code == 409
+    keys = [uuid4() for _ in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        scenes = list(pool.map(lambda key: owner.put(f'{api}/starts/{key}').json(), keys))
+    assert all(s['pilot'] and s['id'] == scenes[0]['id'] for s in scenes)
+    assert free.rsplit('/', 1)[1] != scenes[0]['id']
+    assert start(owner, lesson='opinion-reason') == free
+    assert owner.put(f'/api/learning/starts/{keys[1]}', json={'lesson': 'opinion-reason'}).status_code == 409
+    answer = {'text': 'Vegetables would give us fresh food.'}
+    path = '/api/learning/attempts/' + scenes[0]['id']
+    model(monkeypatch, dict(choice_category='vegetables', choice_quote='Vegetables', reason_type='missing', reason_quote=None))
+    assert owner.put(receipt(path) + '/text', json={'text': 'Vegetables.'}).is_success
+    process('learning')
+    assert owner.get(api).json()['remaining'] == 3
+    model(monkeypatch, dict(choice_category='vegetables', choice_quote='Vegetables', reason_type='supporting', reason_quote='give us fresh food'))
+    assert owner.put(receipt(free) + '/text', json=answer).is_success
+    process('learning')
+    assert owner.get(api).json()['remaining'] == 3
+    for remaining in (2, 1, 0):
+        scene = owner.put(f'{api}/starts/{uuid4()}').json()
+        path = '/api/learning/attempts/' + scene['id']
+        url = receipt(path) + '/text'
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            receipts = list(pool.map(lambda _: owner.put(url, json=answer), range(3)))
+        assert all(r.is_success for r in receipts)
+        job = process('learning')
+        learning.process_turn(job)
+        assert owner.put(url, json=answer).json()['result']['outcome'] == 'achieved'
+        assert owner.get(api).json()['remaining'] == remaining
+    assert owner.get(api).json()['status'] == 'exhausted'
+    assert owner.put(f'{api}/starts/{uuid4()}').status_code == 409
+    assert owner.put(f'{api}/starts/{keys[1]}').json()['id'] == scenes[0]['id']
+    assert owner.get(start(owner, lesson='opinion-reason')).json()['pilot'] is False
+
+
+@pytest.mark.parametrize('inactive', ['revoked', 'expired'])
+def test_pilot_invalidation_during_evaluation(cafe, monkeypatch, inactive):
+    from app import pilot_pass
+
+    owner, _, scope, _ = cafe
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
+    api = '/api/learning/pilot-pass'
+    uid = UUID(owner.get('/api/auth/me').json()['id'])
+    grant = pilot_pass.manage('issue', uid)
+    with scope() as session:
+        saved = pilot_pass.latest(session, uid)
+        assert saved.expires_at - saved.issued_at == timedelta(days=7)
+    rid = uuid4()
+    path = '/api/learning/attempts/' + owner.put(f'{api}/starts/{rid}').json()['id']
+    url = receipt(path) + '/text'
+    answer = {'text': 'Vegetables would give us fresh food.'}
+    assert owner.put(url, json=answer).is_success
+    if inactive == 'revoked':
+        assert pilot_pass.manage('revoke', uid) == pilot_pass.manage('revoke', uid)
+    else:
+        with scope() as session:
+            pilot_pass.latest(session, uid).expires_at = learning.now() - timedelta(seconds=1)
+    model(monkeypatch, dict(choice_category='vegetables', choice_quote='Vegetables', reason_type='supporting', reason_quote='give us fresh food'))
+    process('learning')
+    assert owner.get(path).json()['turn']['result']['error_code'] == 'pilot_pass_inactive'
+    assert not owner.get(path).json()['completed']
+    assert owner.get(api).json()['status'] == inactive
+    assert owner.put(f'{api}/starts/{rid}').status_code == 409
+    assert owner.put(receipt(path) + '/text', json=answer).status_code == 409
+    replacement = pilot_pass.manage('issue', uid)
+    assert replacement['remaining'] == 3 and replacement['expires_at'] > grant['expires_at']
+    assert owner.put(f'{api}/starts/{rid}').status_code == 409
+    assert owner.put(receipt(path) + '/text', json=answer).status_code == 409
+    assert owner.put(f'{api}/starts/{uuid4()}').json()['id'] != path.rsplit('/', 1)[1]

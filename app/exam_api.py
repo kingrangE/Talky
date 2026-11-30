@@ -17,6 +17,26 @@ router = APIRouter(prefix='/api/exam')
 COOKIE = 'talky_exam'
 
 
+def set_exam_cookie(request, response, token, *, max_age=None):
+    response.delete_cookie(COOKIE, path='/')
+    response.set_cookie(COOKIE, token, path=router.prefix, httponly=True,
+                        secure=request.url.scheme == 'https', samesite='strict', max_age=max_age)
+
+
+def migrate_root_cookie(request, response):
+    # Outside /api/exam the browser can only send the old, site-wide cookie.
+    token = request.cookies.get(COOKIE)
+    if token is None:
+        return
+    try:
+        UUID(verify_recovery_token(token))
+    except ValueError:
+        response.delete_cookie(COOKIE, path='/')
+    else:
+        set_exam_cookie(request, response, token)
+    response.headers['Cache-Control'] = 'no-store'
+
+
 def session_for(request):
     try:
         sid = str(UUID(verify_recovery_token(request.cookies.get(COOKIE, ''))))
@@ -52,8 +72,8 @@ def start(body: Consent, request: Request, response: Response):
     exam = exams[0]
     created = repo.create_session(visitor_hash=visitor_fingerprint(request.client.host if request.client else None, 'web'),
                                   exam_set_id=exam.id, exam_set_version=exam.version)
-    response.set_cookie(COOKIE, sign_recovery_token(created['id'], ttl_seconds=get_settings().MOCK_EXAM_RESULT_TTL_HOURS * 3600),
-                        httponly=True, secure=request.url.scheme == 'https', samesite='strict', max_age=259200)
+    token = sign_recovery_token(created['id'], ttl_seconds=get_settings().MOCK_EXAM_RESULT_TTL_HOURS * 3600)
+    set_exam_cookie(request, response, token, max_age=259200)
     return {'ok': True}
 
 
@@ -69,7 +89,7 @@ def recover(body: Recovery, request: Request, response: Response):
         raise ValueError('복구 링크가 올바르지 않거나 만료되었습니다.') from None
     if not repo.get_session(sid):
         raise HTTPException(404, '시험 데이터의 보관 기간이 지났습니다.')
-    response.set_cookie(COOKIE, body.token, httponly=True, secure=request.url.scheme == 'https', samesite='strict')
+    set_exam_cookie(request, response, body.token)
     return {'ok': True}
 
 

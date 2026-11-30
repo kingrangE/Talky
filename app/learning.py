@@ -10,15 +10,15 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import learning_stage_two as stage_two
-from app import learning_cards, learning_review
+from app import learning_cards, learning_review, pilot_pass
 from app.audio import neural2
 from app.audio.validation import validate_audio
 from app.conversation import _discard
 from app.db.job_notifications import notify_jobs
 from app.db.models import (LearningAttempt, LearningCard, LearningClerkAudio, LearningRecommendation, LearningStart,
-                           LearningTurn, PendingAudioDeletion)
+                           LearningTurn, PendingAudioDeletion, PilotPass)
 from app.db.postgres import session_scope
-from app.learning_lesson import CHECK, LESSONS
+from app.learning_lesson import CHECK, LESSONS, OPINION_REASON
 from app.mock_exam.privacy import audio_store
 from app.settings import get_settings
 
@@ -32,7 +32,8 @@ START_LOCK = 74201982
 MAX_TRIES = 3
 WORK = ('queued', 'processing')
 CATALOG_QUEUE_PREFIX = 'catalog_v1_'
-TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, stage_two.QUEUE_PREFIX, learning_review.QUEUE_PREFIX)
+PILOT_QUEUE_PREFIX = 'pilot_v1_'
+TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, PILOT_QUEUE_PREFIX, stage_two.QUEUE_PREFIX, learning_review.QUEUE_PREFIX)
 TURN_WORK = tuple(prefix + status for prefix in TURN_PREFIXES for status in WORK)
 ACTIVE = (*TURN_WORK, *(prefix + 'confirm' for prefix in TURN_PREFIXES))
 
@@ -65,7 +66,7 @@ def public_turn(turn, attempt):
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
     status = 'failed' if expired else turn.status.removeprefix(
-        CATALOG_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX).removeprefix(learning_review.QUEUE_PREFIX)
+        CATALOG_QUEUE_PREFIX).removeprefix(PILOT_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX).removeprefix(learning_review.QUEUE_PREFIX)
     result = {'error_code': 'expired'} if expired else turn.result
     if result and 'guidance' in result:
         result = {key: value for key, value in result.items() if key != 'expression_notes'}
@@ -167,7 +168,8 @@ def public_attempt(session, attempt, *, include_offer=False):
     stage = None if review else stage_completion(session, attempt.user_id)
     hints = prompt.get('hints', [])
     progress = attempt.stage_two_progress
-    return {'id': attempt.id, 'lesson_id': attempt.lesson, 'completed': completed, **scene(definition),
+    return {'id': attempt.id, 'lesson_id': attempt.lesson, 'completed': completed, 'pilot': attempt.pilot_pass_id is not None,
+            **scene(definition),
             'goal': prompt['goal'] if question else scene(definition)['goal'],
             'line': prompt.get('line'), 'version': definition['version'],
             'hints': hints[:attempt.hint_count], 'hint_labels': [hint['label'] for hint in hints],
@@ -186,8 +188,9 @@ def public_attempt(session, attempt, *, include_offer=False):
                                      'evaluation': evaluation[settings.LLM_PROVIDER]}}
 
 
-def progress(session, uid, lesson):
-    attempts = select(LearningAttempt).where(LearningAttempt.user_id == uid, LearningAttempt.lesson == lesson)
+def progress(session, uid, lesson, pilot_pass_id=None):
+    attempts = select(LearningAttempt).where(LearningAttempt.user_id == uid, LearningAttempt.lesson == lesson,
+                                             LearningAttempt.pilot_pass_id == pilot_pass_id)
     completed = session.scalar(attempts.where(LearningAttempt.completed_at.is_not(None))
                                .order_by(LearningAttempt.completed_at.desc(), LearningAttempt.id.desc()).limit(1))
     submitted = select(LearningTurn.id).where(LearningTurn.attempt_id == LearningAttempt.id)
@@ -298,7 +301,7 @@ def home(uid):
 
 
 def require_available(session, uid, lesson):
-    if lesson == 'cafe':
+    if lesson in ('cafe', OPINION_REASON['lesson_id']):
         return
     if lesson == stage_two.LESSON:
         if not stage_two_available(session, uid):
@@ -347,17 +350,23 @@ def enqueue_speech(session, definition):
         notify_jobs(session)
 
 
-def start(uid, rid, lesson, variant=None):
+def start(uid, rid, lesson, variant=None, *, pilot=False):
     with session_scope() as session:
         lock_account(session, uid)
         replay = session.get(LearningStart, (uid, rid))
         attempt = (owned(session, uid, replay.attempt_id) if replay else session.scalar(select(LearningAttempt).where(
             LearningAttempt.user_id == uid, LearningAttempt.request_id == rid)))
-        if attempt is not None and attempt.lesson != lesson:
+        if attempt is not None and (attempt.lesson != lesson or (attempt.pilot_pass_id is not None) != pilot):
             raise HTTPException(409, '이미 다른 수업에 사용한 요청이에요.')
         require_available(session, uid, lesson)
+        grant = None
+        if pilot and (attempt is None or not attempt.completed_at):
+            grant = pilot_pass.latest(session, uid)
+            pilot_pass.require_active(session, grant)
+            if attempt is not None and attempt.pilot_pass_id != grant.id:
+                raise HTTPException(409, '이 연습의 이용권이 종료됐어요.')
         if attempt is None:
-            attempt, _ = progress(session, uid, lesson)
+            attempt, _ = progress(session, uid, lesson, grant.id if grant else None)
             if attempt is None:
                 progress_state = None
                 if lesson == stage_two.LESSON:
@@ -366,10 +375,12 @@ def start(uid, rid, lesson, variant=None):
                         variant = recommendation.selected or recommendation.recommendation['recommended']
                     definition = stage_two.template(variant)
                     progress_state = {'actions': [], 'assisted': False}
+                elif lesson == OPINION_REASON['lesson_id']:
+                    definition = OPINION_REASON
                 else:
                     definition = LESSONS[lesson]
                 attempt = LearningAttempt(user_id=uid, request_id=rid, lesson=lesson, definition=definition,
-                                          stage_two_progress=progress_state,
+                                          pilot_pass_id=grant.id if grant else None, stage_two_progress=progress_state,
                                           created_at=session.scalar(select(func.clock_timestamp())))
                 session.add(attempt)
                 session.flush()
@@ -458,16 +469,31 @@ def clerk_audio(uid, aid, followup=False, question=None):
         return None
 
 
-def submit(uid, aid, rid, data, followup=False, question=None, *, review_transcript=False):
-    digest = sha256(data).hexdigest()
+def submit(uid, aid, rid, data: bytes | str, followup=False, question=None, *, review_transcript=False):
+    answer = language = None
+    if isinstance(data, str):
+        from app.agents.nodes.stt import _has_hangul
+
+        answer = data.strip()
+        if not answer or '\x00' in answer or len(answer) > min(4000, get_settings().MAX_USER_TEXT_CHARS):
+            raise HTTPException(422, '입력한 문장을 확인해 주세요.')
+        language = 'ko' if _has_hangul(answer) else 'en'
+        # Keep text receipts distinct from every hex-encoded audio digest, including on replay.
+        digest = 't' + sha256(answer.encode()).hexdigest()[:63]
+    else:
+        digest = sha256(data).hexdigest()
     with session_scope() as session:
         attempt = owned(session, uid, aid)
+        if answer is not None and attempt.lesson != OPINION_REASON['lesson_id']:
+            raise HTTPException(409, '이 수업에서는 녹음으로 답해 주세요.')
         existing = turn_for(session, uid, rid)
         if existing is not None:
             return replay(existing, attempt, digest, followup, question)
         require_question(attempt, question)
-    validate_audio(data, max_seconds=MAX_RECORD_SECONDS)
-    path = audio_store().save(str(aid), 1, data)
+    path = None
+    if answer is None:
+        validate_audio(data, max_seconds=MAX_RECORD_SECONDS)
+        path = audio_store().save(str(aid), 1, data)
     accepted = False
     try:
         with session_scope() as session:
@@ -477,6 +503,8 @@ def submit(uid, aid, rid, data, followup=False, question=None, *, review_transcr
             existing = turn_for(session, uid, rid)
             if existing is not None:
                 return replay(existing, attempt, digest, followup, question)
+            if attempt.pilot_pass_id is not None:
+                pilot_pass.require_active(session, session.get(PilotPass, attempt.pilot_pass_id))
             require_question(attempt, question)
             if followup:
                 require_followup(attempt)
@@ -494,13 +522,17 @@ def submit(uid, aid, rid, data, followup=False, question=None, *, review_transcr
                 raise HTTPException(429, '녹음 처리 한도에 도달했어요. 잠시 후 다시 보내 주세요.')
             # Frozen catalog definitions carry a lesson ID. Original cafe snapshots share the released queue.
             queued = CATALOG_QUEUE_PREFIX + 'queued' if followup or 'lesson_id' in attempt.definition else 'queued'
+            if attempt.pilot_pass_id is not None:
+                queued = PILOT_QUEUE_PREFIX + 'queued'
             if question:
                 queued = stage_two.QUEUE_PREFIX + 'queued'
             if attempt.review_card_id is not None:
                 queued = learning_review.QUEUE_PREFIX + 'queued'
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
                                 status=queued, question_id=question, review_transcript=review_transcript,
-                                audio_path=path, hint_count=0 if followup else attempt.hint_count,
+                                audio_path=path, transcript=answer, language=language,
+                                confirmed_at=now() if answer is not None else None,
+                                hint_count=0 if followup else attempt.hint_count,
                                 expires_at=now() + TURN_LIFETIME)
             session.add(turn)
             session.flush()
@@ -559,6 +591,8 @@ def confirm(uid, aid, rid, accept, transcript=None):
         if closed or turn.status != active_status(turn, 'confirm') or turn.expires_at <= now():
             raise HTTPException(409, '이 녹음은 더 이상 확인할 수 없어요. 다시 녹음해 주세요.')
         if accept:
+            if attempt.pilot_pass_id is not None:
+                pilot_pass.require_active(session, session.get(PilotPass, attempt.pilot_pass_id))
             if transcript is not None:
                 from app.agents.nodes.stt import _has_hangul
                 turn.transcript = transcript
@@ -795,7 +829,13 @@ def process_turn(job):
             else:
                 attempt.completed_at = session.scalar(select(func.clock_timestamp()))
         elif not question and outcome.outcome == 'achieved' and not followup and attempt.completed_at is None:
+            completed_at = session.scalar(select(func.clock_timestamp()))
+            if attempt.pilot_pass_id is not None:
+                grant = session.get(PilotPass, attempt.pilot_pass_id)
+                if pilot_pass.describe(session, grant, completed_at)['status'] != 'active':
+                    failed(session, row, 'pilot_pass_inactive')
+                    return
             row.result = {**row.result, 'completion': completion_result(row)}
-            attempt.completed_at = session.scalar(select(func.clock_timestamp()))
+            attempt.completed_at = completed_at
             if review and not row.hint_count:
                 learning_review.count(session, uid, 'independent_successes')

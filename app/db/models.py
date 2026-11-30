@@ -46,6 +46,16 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class PilotPass(Base):
+    __tablename__ = 'pilot_passes'
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class LearningAttempt(Base):
     __tablename__ = 'learning_attempts'
     __table_args__ = (UniqueConstraint('user_id', 'request_id'),
@@ -60,11 +70,14 @@ class LearningAttempt(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'))
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    pilot_pass_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('pilot_passes.id'), index=True)
     lesson: Mapped[str] = mapped_column(String(32))
     review_card_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('learning_cards.id', ondelete='CASCADE'))
     definition: Mapped[dict] = mapped_column(JSONB)
     hint_count: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Keep the receipt after deletion so a delayed retry cannot recreate a deleted chat.
+    transfer_conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     followup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_two_progress: Mapped[dict | None] = mapped_column(JSONB)
