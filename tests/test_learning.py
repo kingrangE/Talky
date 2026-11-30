@@ -979,7 +979,7 @@ def test_cafe_attempt_reports_configured_processing_providers(cafe, monkeypatch)
 def test_pilot_three_successes_separate_from_free_and_concurrent_replays(cafe, monkeypatch):
     from app import pilot_pass
 
-    owner, other, _, _ = cafe
+    owner, other, scope, _ = cafe
     monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
     api = '/api/learning/pilot-pass'
     uid = UUID(owner.get('/api/auth/me').json()['id'])
@@ -1012,7 +1012,11 @@ def test_pilot_three_successes_separate_from_free_and_concurrent_replays(cafe, m
     assert owner.put(receipt(free) + '/text', json=answer).is_success
     process('learning')
     assert owner.get(api).json()['remaining'] == 3
-    for remaining in (2, 1, 0):
+    assert 'review_answers' not in owner.get(api).json()
+    assert 'review_answers' not in owner.get(free).json()
+    finished = []
+    for number, remaining in enumerate((2, 1, 0), 1):
+        answer = {'text': 'Vegetables would give us fresh food ' + ('today.', 'for lunch.', 'for our neighbors.')[number - 1]}
         scene = owner.put(f'{api}/starts/{uuid4()}').json()
         path = '/api/learning/attempts/' + scene['id']
         url = receipt(path) + '/text'
@@ -1022,7 +1026,18 @@ def test_pilot_three_successes_separate_from_free_and_concurrent_replays(cafe, m
         job = process('learning')
         learning.process_turn(job)
         assert owner.put(url, json=answer).json()['result']['outcome'] == 'achieved'
-        assert owner.get(api).json()['remaining'] == remaining
+        summary = owner.get(api).json()
+        assert summary['remaining'] == remaining
+        finished.append({'round': number, 'answer': answer['text']})
+        assert summary['review_answers'] == finished[-2:]
+        assert owner.get(path).json()['review_answers'] == finished[-2:]
+        assert other.get(path).status_code == 404
+        assert 'review_answers' not in other.get(api).json()
+    assert owner.get('/api/learning/attempts/' + scenes[0]['id']).json()['review_answers'] == finished[:1]
+    with scope() as session:
+        turn = session.scalar(select(LearningTurn).where(LearningTurn.attempt_id == UUID(scene['id'])))
+        turn.transcript = None
+    assert owner.get(api).json()['review_answers'] == [finished[1], {'round': 3, 'answer': None}]
     assert owner.get(api).json()['status'] == 'exhausted'
     assert owner.put(f'{api}/starts/{uuid4()}').status_code == 409
     assert owner.put(f'{api}/starts/{keys[1]}').json()['id'] == scenes[0]['id']

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
 
 from app import reply_translation as translations
@@ -10,6 +11,14 @@ from app.auth import register_user
 from app.db import repo
 from app.db.models import Message
 from app.errors import UserFacingError
+
+
+def test_translation_limit_is_enforced_after_model_generation():
+    model = translations.KoreanTranslation
+    assert 'maxLength' not in model.model_json_schema()['properties']['translation']
+    assert len(model(translation='가' * 12000).translation) == 12000
+    with pytest.raises(ValidationError):
+        model(translation='가' * 12001)
 
 
 @pytest.fixture

@@ -56,6 +56,18 @@ class PilotPass(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PilotPayment(Base):
+    __tablename__ = 'pilot_payments'
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    amount: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    payment_key: Mapped[str | None] = mapped_column(String(200))
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('pilot_passes.id'), unique=True)
+
+
 class LearningAttempt(Base):
     __tablename__ = 'learning_attempts'
     __table_args__ = (UniqueConstraint('user_id', 'request_id'),

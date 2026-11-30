@@ -294,3 +294,9 @@ th, td { text-align: left; padding: 12px; border: 1px solid #b6c6bc; }
 .practice-block a, .practice-block button { min-height: 44px; }
 
 .practice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.pilot-review { margin-top: 22px; }
+.pilot-review dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: 12px; }
+.pilot-review dl > div { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.pilot-review dt { font-weight: 650; }
+.pilot-review dd { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

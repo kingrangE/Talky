@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import PilotReview from './PilotReview.jsx';
 import { api, json, withDeadline } from './api.js';
 import { playAudio, playbackMessage, recordingMessage, startCapture } from './audio.js';
 import { SaveExpression } from './ExpressionCards.jsx';
@@ -590,6 +591,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId, opinionS
           <p lang="en">{data.turn.result.suggested_expression}</p>
           {feedbackCard && <SaveExpression key={feedbackCard.id} attemptId={attemptId} source={feedbackCard} onSaved={syncCardSources}/>}
         </div>}
+        {data.pilot && <PilotReview answers={data.review_answers}/>}
         {displayedHints(!review)}
         {data.followup && <section className="learn-followup" aria-labelledby="learn-followup-title">
           <h2 id="learn-followup-title">선택 연습</h2>

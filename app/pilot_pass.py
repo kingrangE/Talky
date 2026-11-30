@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from app.db.models import LearningAttempt, PilotPass, User
+from app.db.models import LearningAttempt, LearningTurn, PilotPass, PilotPayment, User
 from app.db.postgres import session_scope
 
 
@@ -32,14 +32,45 @@ def describe(session, grant, clock):
     return {'status': status, 'expires_at': grant.expires_at.astimezone(timezone.utc) if grant else None, 'remaining': remaining}
 
 
+def review_answers(session, uid, grant_id, *, through=None):
+    # Read the retained learner answer, including a missing transcript after cleanup.
+    answer = select(LearningTurn.transcript).where(
+        LearningTurn.user_id == uid, LearningTurn.attempt_id == LearningAttempt.id,
+        LearningTurn.followup.is_(False), LearningTurn.status == 'evaluated',
+        LearningTurn.result['outcome'].astext == 'achieved',
+    ).order_by(LearningTurn.created_at.desc(), LearningTurn.id.desc()).limit(1).scalar_subquery()
+    rounds = session.execute(select(LearningAttempt.id, answer).where(
+        LearningAttempt.user_id == uid, LearningAttempt.pilot_pass_id == grant_id,
+        LearningAttempt.completed_at.is_not(None),
+    ).order_by(LearningAttempt.completed_at, LearningAttempt.id))
+    answers = []
+    for number, (attempt_id, transcript) in enumerate(rounds, 1):
+        answers.append({'round': number, 'answer': transcript})
+        if attempt_id == through:
+            break
+    return answers[-2:]
+
+
 def status(uid):
     with session_scope() as session:
-        return describe(session, latest(session, uid), session.scalar(select(func.clock_timestamp())))
+        grant = latest(session, uid)
+        summary = describe(session, grant, session.scalar(select(func.clock_timestamp())))
+        answers = review_answers(session, uid, grant.id) if grant else []
+        if answers:
+            summary['review_answers'] = answers
+        return summary
 
 
 def require_active(session, grant):
     if describe(session, grant, session.scalar(select(func.clock_timestamp())))['status'] != 'active':
         raise HTTPException(409, '사용 가능한 파일럿 이용권이 없어요.')
+
+
+def issue(session, uid, clock):
+    grant = PilotPass(user_id=uid, issued_at=clock, expires_at=clock + timedelta(days=7))
+    session.add(grant)
+    session.flush()
+    return grant
 
 
 def manage(action, uid):
@@ -53,9 +84,10 @@ def manage(action, uid):
         grant = latest(session, uid)
         clock = session.scalar(select(func.clock_timestamp()))
         if action == 'issue' and (not grant or grant.revoked_at or grant.expires_at <= clock):
-            grant = PilotPass(user_id=uid, issued_at=clock, expires_at=clock + timedelta(days=7))
-            session.add(grant)
-            session.flush()
+            if session.scalar(select(PilotPayment.id).where(
+                    PilotPayment.user_id == uid, PilotPayment.status == 'confirming').limit(1)):
+                raise ValueError('승인 처리 중인 주문을 먼저 확인해 주세요.')
+            grant = issue(session, uid, clock)
         elif action == 'revoke' and grant and not grant.revoked_at:
             grant.revoked_at = clock
         return describe(session, grant, clock)

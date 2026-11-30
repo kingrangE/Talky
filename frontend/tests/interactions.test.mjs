@@ -1415,3 +1415,21 @@ test('a pass holder explicitly starts or resumes with one request ID after a los
     assert.ok(document.querySelector('.learning a[href="/?practice=1"]'));
   } finally { history.replaceState({}, '', '/'); }
 });
+
+test('an exhausted pilot can compare retained answers without starting a new round', async () => {
+  history.replaceState({}, '', '/?practice=1');
+  const answers = [{ round: 2, answer: 'Vegetables give us fresh food.' }, { round: 3, answer: null }];
+  globalThis.fetch = async url => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning/pilot-pass') return response({ status: 'exhausted', remaining: 0, review_answers: answers });
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    const review = document.querySelector('.pilot-review');
+    assert.deepEqual([...review.querySelectorAll('dt')].map(n => n.textContent), ['2회차 · 이전 답', '3회차 · 이번 답']);
+    assert.deepEqual([...review.querySelectorAll('dd')].map(n => n.textContent), [answers[0].answer, '보관된 답변이 없어요.']);
+    assert.doesNotMatch(document.querySelector('.practice-home').textContent, /회차 시작 또는 이어하기/);
+  } finally { history.replaceState({}, '', '/'); }
+});

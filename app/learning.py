@@ -169,6 +169,8 @@ def public_attempt(session, attempt, *, include_offer=False):
     hints = prompt.get('hints', [])
     progress = attempt.stage_two_progress
     return {'id': attempt.id, 'lesson_id': attempt.lesson, 'completed': completed, 'pilot': attempt.pilot_pass_id is not None,
+            **({'review_answers': pilot_pass.review_answers(session, attempt.user_id, attempt.pilot_pass_id, through=attempt.id)}
+               if attempt.pilot_pass_id and completed else {}),
             **scene(definition),
             'goal': prompt['goal'] if question else scene(definition)['goal'],
             'line': prompt.get('line'), 'version': definition['version'],

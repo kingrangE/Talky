@@ -342,6 +342,8 @@ def rating(cid: UUID, body: Rating, uid: str = Depends(user_id)):
 # Register API routes before the static frontend mount.
 from app.exam_api import migrate_root_cookie, router as exam_router
 from app.learning_api import router as learning_router
+from app.pilot_payments import router as payment_router
+app.include_router(payment_router)
 app.include_router(exam_router)
 app.include_router(learning_router)
 dist = Path(__file__).resolve().parents[1] / 'frontend' / 'dist'

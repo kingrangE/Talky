@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     AUDIO_CACHE_DIR: str = "./.cache"
     CONVERSATION_TTS_PROVIDER: Literal['piper', 'google_neural2', 'google_chirp3_hd'] = 'piper'
 
+    TOSS_TEST_CLIENT_KEY: str = ""
+    TOSS_TEST_SECRET_KEY: str = Field(default="", repr=False)
+
     # Speaking mock test
     AUDIO_S3_BUCKET: str = ""
     MOCK_EXAM_AUDIO_KEY: str = ""
