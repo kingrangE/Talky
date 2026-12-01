@@ -566,11 +566,6 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
           </button>
         </article>}
         {(!stages || currentStage?.stage === 2) && course}
-        <article className="learn-card learn-body learn-course">
-          <h2>의견과 이유 말하기</h2>
-          <p>내가 고른 것과 그 이유 한 가지를 말해 보세요.</p>
-          <button className="learn-secondary" disabled={busy} onClick={() => start('opinion-reason')}>의견과 이유 수업 시작</button>
-        </article>
         <section className="learn-card learn-body learn-lessons" aria-label="1단계 장면">
           <h2>1단계 장면</h2>
           <ol>{data.route?.map(lesson => <li key={lesson.lesson_id}>

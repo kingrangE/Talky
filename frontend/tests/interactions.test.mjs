@@ -1236,22 +1236,17 @@ test('card review recovers a lost start, hides the source, and returns to the su
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('a Q11 report keeps its feedback and an opinion lesson can start independently', async () => {
+test('a Q11 report keeps its feedback and learning home omits the separate opinion entry', async () => {
   history.replaceState({}, '', '/?exam=1');
-  let starts = 0;
-  globalThis.fetch = async (url, options = {}) => {
+  const requests = [];
+  globalThis.fetch = async url => {
+    requests.push(url);
     if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
     if (url.startsWith('/api/conversations?')) return response([]);
     if (url === '/api/exam/quota') return response({});
     if (url === '/api/exam/session') return response({ report: { status: 'partial',
       payload: { items: [{ question_number: 11, question_type: 'express_opinion', score: 2, transcript: 'Retained answer' }] } } });
     if (url === '/api/learning') return response({ route: [], next_lesson: null });
-    const lesson = { ...cafeView, lesson_id: 'opinion-reason' };
-    if (url.startsWith('/api/learning/starts/')) {
-      assert.deepEqual(JSON.parse(options.body), { lesson: 'opinion-reason' });
-      starts++; return response(lesson);
-    }
-    if (url === '/api/learning/attempts/fixture') return response(lesson);
     throw new Error('unexpected request ' + url);
   };
   try {
@@ -1263,10 +1258,11 @@ test('a Q11 report keeps its feedback and an opinion lesson can start independen
       [...document.querySelectorAll('nav button')].find(b => b.textContent === '회화 학습').click();
       await tick();
     });
-    await React.act(async () => { cafeButton('의견과 이유 수업 시작').click(); await tick(); });
-    assert.ok(document.querySelector('#opinion-answer'));
-    assert.equal(cafeButton('‹ 시험 결과로 돌아가기'), undefined);
-    assert.equal(starts, 1);
+    const learning = document.querySelector('.learning');
+    assert.ok(learning);
+    assert.doesNotMatch(learning.textContent, /의견과 이유 말하기|의견과 이유 수업 시작/);
+    assert.ok(learning.querySelector('.learn-route'));
+    assert.equal(requests.some(url => url.startsWith('/api/learning/starts/')), false);
   } finally { history.replaceState({}, '', '/'); }
 });
 
