@@ -5,6 +5,7 @@ import { playAudio, playbackMessage, recordingMessage, startCapture } from './au
 import { SaveExpression } from './ExpressionCards.jsx';
 import './learning.css';
 
+const steps = ['한 문장으로 요청하기', '짧게 주고받기', '달라진 상황에 대응하기', '내 이야기를 이어가기', '의견과 이유 나누기'];
 const completionLabels = { assisted: '도움받아 완료', independent: '혼자 해냄' };
 const pending = new Set(['queued', 'processing']);
 const turnStatuses = new Set([...pending, 'confirm', 'evaluated', 'discarded', 'failed']);
@@ -75,12 +76,11 @@ function TranscriptConfirmation({ transcript, busy, onConfirm }) {
 }
 
 export default function Learning(props) {
-  const [selectedStage, setSelectedStage] = useState(null);
-  return <LearningScreen key={props.attemptId || 'home'} {...props}
-    selectedStage={selectedStage} setSelectedStage={setSelectedStage}/>;
+  return <LearningScreen key={props.attemptId || 'home'} {...props}/>;
 }
 
-function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate, onCards, reviewCardId }) {
+function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
+  const [journey, setJourney] = useState(null);
   const [data, setData] = useState(null);
   const [turn, setTurn] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -428,12 +428,23 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
       : turn?.result?.guidance || (textAllowed && pending.has(turn?.status) ? '답변을 처리하고 있어요.' : messages[turn?.status]);
   const stage = !opinion && (!attemptId || !data?.stage || data.stage === 1) && data?.stage_completion;
   const offer = data?.next_course;
-  const stages = data?.stages;
-  const selected = stages?.find(item => item.stage === (selectedStage ?? data.recommended_stage))
-    ?? stages?.[0];
-  const firstStage = !selected || selected.stage === 1;
-  const current = selected?.stage === 1 && selected.active_id ? selected
-    : data?.route?.find(lesson => lesson.lesson_id === data.next_lesson);
+  useEffect(() => {
+    if (!attemptId || review || !data?.stage || data.stages) return;
+    const controller = new AbortController();
+    learningApi(controller.signal, '/learning').then(value => {
+      if (!controller.signal.aborted) setJourney(value.stages);
+    }, () => { if (!controller.signal.aborted) setJourney(null); });
+    return () => controller.abort();
+  }, [attemptId, review, data?.stage, data?.stages, data?.completed, data?.followup?.state]);
+
+  const stages = data?.stages ?? journey;
+  const currentStage = stages?.find(item => item.available && !item.completed);
+  const first = stages?.find(item => item.stage === 1);
+  const current = first?.active_id ? first : data?.route?.find(lesson => lesson.lesson_id === data.next_lesson);
+  const next = data?.next_stage?.available ? data.next_stage : null;
+  const stageOneLabel = first ? (first.completed ? '1단계 완료' : '1단계 확인 완료')
+    : followupOpen ? '1단계 확인 완료' : '1단계 완료';
+  const canRetry = !data?.stage || data.stage === 1 || stages?.some(item => item.stage === data.stage && item.available);
   const isCheck = data?.lesson_id === "dessert-check";
   const feedbackCard = data?.card_sources?.find(source => source.kind === 'feedback');
   function syncCardSources() {
@@ -511,7 +522,7 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
     </div>
   </article>;
 
-  return <section className="learning learn-review">
+  return <section className={review || opinion ? "learning learn-review" : "learning"}>
     <div>
       <nav className="learn-menu" aria-label="회화 학습 메뉴">
         {attemptId && <button className="learn-back" onClick={() => onNavigate(null)}>
@@ -521,17 +532,7 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
       </nav>
       <h1 className="learn-title" ref={heading} tabIndex={-1}>{title}</h1>
       {screen === "home" && data && <>
-        {selected && <label className="learn-stage-picker">학습 단계
-          <select value={selected.stage} disabled={busy} onChange={event => {
-            setSelectedStage(Number(event.target.value));
-            setError('');
-          }}>
-            {stages.map(item => <option key={item.stage} value={item.stage}>
-              {item.stage}단계 · {item.title}{item.active_id ? ' · 진행 중' : item.completed ? ' · 완료' : ''}
-            </option>)}
-          </select>
-        </label>}
-        {firstStage && current && <article className="learn-card">
+        {(!stages || currentStage?.stage === 1) && current && <article className="learn-card">
           <Scene label={current.scene} id={current.lesson_id}/>
           <div className="learn-body">
             <h2>{current.title}</h2>
@@ -543,26 +544,34 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
             </div>
           </div>
         </article>}
-        {firstStage && stage && <article className="learn-card learn-body">
-          <h2>1단계 완료</h2>
-          <p className="learn-done">{completionLabels[stage.result]}</p>
-          <button className="learn-secondary" onClick={() => onNavigate(stage.attempt_id)}>1단계 결과 보기</button>
-        </article>}
-        {(!selected || selected.stage === 2) && course}
-        {selected && selected.stage > 1 && !(selected.stage === 2 && offer) && <article className="learn-card">
-          <Scene label={selected.scene || selected.title} id={selected.lesson_id}/>
+        {currentStage?.stage > 1 && !(currentStage.stage === 2 && offer) && <article className="learn-card">
+          <Scene label={currentStage.scene || currentStage.title} id={currentStage.lesson_id}/>
           <div className="learn-body">
-            <h2>{selected.title}</h2>
-            <p>{selected.goal}</p>
+            <h2>{currentStage.title}</h2>
+            <p>{currentStage.goal}</p>
             <div className="learn-actions">
-              <button className="learn-action" disabled={busy} onClick={() => enter(selected)}>
-                {selected.active_id ? '수업 이어하기' : selected.completed ? '다시 연습하기' : '수업 시작'}
+              <button className="learn-action" disabled={busy} onClick={() => enter(currentStage)}>
+                {currentStage.active_id ? '수업 이어하기' : '수업 시작'}
               </button>
-              {selected.result_id && <button className="learn-secondary" onClick={() => onNavigate(selected.result_id)}>수업 결과 보기</button>}
+              {currentStage.result_id && <button className="learn-secondary" onClick={() => onNavigate(currentStage.result_id)}>수업 결과 보기</button>}
             </div>
           </div>
         </article>}
-        {firstStage && <section className="learn-card learn-body learn-lessons" aria-label="1단계 장면">
+        {stages?.length === 5 && stages.every(item => item.completed) && <p className="learn-done">5단계까지 모두 완료했어요.</p>}
+        {stage && <article className="learn-card learn-body">
+          <h2>{stageOneLabel}</h2>
+          <p className="learn-done">{completionLabels[stage.result]}</p>
+          <button className="learn-secondary" onClick={() => onNavigate(stage.attempt_id)}>
+            {first && !first.completed ? '1단계 결과와 선택 연습 보기' : '1단계 결과 보기'}
+          </button>
+        </article>}
+        {(!stages || currentStage?.stage === 2) && course}
+        <article className="learn-card learn-body learn-course">
+          <h2>의견과 이유 말하기</h2>
+          <p>내가 고른 것과 그 이유 한 가지를 말해 보세요.</p>
+          <button className="learn-secondary" disabled={busy} onClick={() => start('opinion-reason')}>의견과 이유 수업 시작</button>
+        </article>
+        <section className="learn-card learn-body learn-lessons" aria-label="1단계 장면">
           <h2>1단계 장면</h2>
           <ol>{data.route?.map(lesson => <li key={lesson.lesson_id}>
             <strong>{lesson.title}</strong>
@@ -575,12 +584,7 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
             </div>}
             <small>{lesson.completed ? "완료" : lesson.available ? "연습 가능" : "앞 수업 완료 후 열려요"}</small>
           </li>)}</ol>
-        </section>}
-        <article className="learn-card learn-body learn-course">
-          <h2>의견과 이유 말하기</h2>
-          <p>내가 고른 것과 그 이유 한 가지를 말해 보세요.</p>
-          <button className="learn-secondary" disabled={busy} onClick={() => start('opinion-reason')}>의견과 이유 수업 시작</button>
-        </article>
+        </section>
       </>}
       {screen === "lesson" && data && <>
         <p className="learn-intro">{data.stage && `${data.stage}단계 · `}{data.goal}</p>
@@ -606,7 +610,7 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
       {screen === "result" && <article className="learn-card learn-body">
         <span className="learn-medal" aria-hidden="true">★</span>
         {data.stage > 1 && <p className="learn-done">{data.stage}단계 완료</p>}
-        {stage && <p className="learn-done">1단계 완료 · {completionLabels[stage.result]}</p>}
+        {stage && <p className="learn-done">{stageOneLabel} · {completionLabels[stage.result]}</p>}
         {(!isCheck || stage?.attempt_id !== data.id) && <p>{stage ? '이번 장면 · ' : ''}{completionLabels[data.completion]}</p>}
         {data.completed_actions?.length > 0 && <p>{data.variant && `난이도 ${variants[data.variant]} · `}{data.completed_actions.join(', ')}</p>}
         <p role="status">{data.turn?.result?.guidance}</p>
@@ -629,20 +633,34 @@ function LearningScreen({ selectedStage, setSelectedStage, attemptId, onNavigate
           {data.followup.state === "answered" && <p>선택 연습 완료 · {data.followup.turn.result.guidance}</p>}
         </section>}
         <div className="learn-actions">
-          {!review && data.next_stage && <button className="learn-action" disabled={busy} onClick={() => {
-            setSelectedStage(data.next_stage.stage);
-            onNavigate(null);
-          }}>다음 {data.next_stage.stage}단계 · {data.next_stage.title}</button>}
-          <button className={data.next_stage ? "learn-secondary" : "learn-action"} onClick={() => onNavigate(null)}>{review ? '카드로 돌아가기' : '학습 홈'}</button>
-          {!review && !data.variant && !data.pilot && <button className="learn-secondary" disabled={busy}
+          {!review && next && !(next.stage === 2 && offer) && <button className="learn-action" disabled={busy}
+            onClick={() => enter(next)}>다음 {next.stage}단계 · {next.title}</button>}
+          <button className={next ? "learn-secondary" : "learn-action"} onClick={() => onNavigate(null)}>{review ? '카드로 돌아가기' : '학습 홈'}</button>
+          {!review && !data.variant && !data.pilot && canRetry && <button className="learn-secondary" disabled={busy}
             onClick={() => start(data.lesson_id)}>다시 도전하기</button>}
         </div>
       </article>}
-      {screen === 'result' && !data.next_stage && !data.stage && course}
+      {screen === 'result' && (next?.stage === 2 || !data.stage) && course}
       {!data && !error && <p role="status">수업을 불러오고 있어요…</p>}
       {(error || pollError) && <p className="learn-error" role="alert">{error || pollError}</p>}
       {!data && error && <button className="learn-secondary" onClick={() => window.location.reload()}>다시 불러오기</button>}
     </div>
+    {!review && !opinion && data && <aside className="learn-card learn-route" aria-labelledby="learning-route">
+      <h2 id="learning-route">학습 여정</h2>
+      {stages ? <ol>{stages.map(item => <li key={item.stage} aria-current={item.stage === currentStage?.stage ? 'step' : undefined}>
+        <span>{item.stage}<span className="sr-only">단계</span></span>
+        <div>
+          <strong>{steps[item.stage - 1]}</strong>
+          <small>{item.completed && '완료'}{item.completed && !item.available && ' · '}
+            {item.available ? !item.completed && '현재 단계' : item.stage === 2
+              ? '1단계 확인과 선택 연습을 마치면 열려요' : `${item.stage - 1}단계 완료 후 열려요`}</small>
+          {screen === 'home' && item.stage > 1 && item.stage !== currentStage?.stage && <>
+            {item.active_id && <button className="learn-secondary" onClick={() => onNavigate(item.active_id)}>기존 수업 이어하기</button>}
+            {item.result_id && <button className="learn-secondary" onClick={() => onNavigate(item.result_id)}>수업 결과 보기</button>}
+          </>}
+        </div>
+      </li>)}</ol> : <p>학습 홈에서 단계별 진행 상황을 확인해 주세요.</p>}
+    </aside>}
   </section>;
 }
 

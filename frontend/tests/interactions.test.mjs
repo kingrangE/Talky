@@ -906,22 +906,17 @@ for (const result of ['assisted', 'independent']) {
       stageComplete = true;
       await React.act(async () => root.render(null));
       await render();
-      assert.match(document.querySelector('.learn-done').textContent, new RegExp(`1단계 완료 · ${label}`));
+      assert.match(document.querySelector('.learn-done').textContent, new RegExp(`1단계 확인 완료 · ${label}`));
       assert.match(document.querySelector('.learn-followup').textContent, /Will you eat it here or take it with you\?/);
       await click('선택 연습 건너뛰기');
       await React.act(async () => root.render(null));
       await render();
       assert.match(document.querySelector('.learn-followup').textContent, /건너뛰었어요/);
       await click('학습 홈');
-      const select = document.querySelector('.learn-stage-picker select');
-      const selectStage = value => React.act(async () => {
-        select.value = value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-      await selectStage('1');
+      assert.equal(document.querySelector('.learning select'), null);
+      assert.match(document.querySelector('.learn-route [aria-current="step"]').textContent, /2단계/);
       assert.equal(document.querySelector('.learn-done').textContent, label);
       assert.ok(cafeButton('복습하기'));
-      await selectStage('2');
       assert.equal(document.querySelector('.learn-course h2').textContent, offer.title);
       await click('2단계 수업 시작');
       assert.equal(starts, 1);

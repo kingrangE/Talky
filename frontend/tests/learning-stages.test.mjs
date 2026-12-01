@@ -24,68 +24,71 @@ function App({ initialId }) {
 
 const stages = ['cafe', 'cafe-stage-two', 'station-trip', 'hotel-change', 'community-plan'].map((lesson_id, index) => ({
   stage: index + 1, lesson_id, title: ['카페 주문', '주문 마무리', '운행 취소', '호텔 경험', '의견 조율'][index],
-  scene: '장면', goal: '상대에게 답해 보세요.', available: true, completed: false, active_id: null, result_id: null,
+  scene: '장면', goal: '상대에게 답해 보세요.', available: index === 0, completed: false, active_id: null, result_id: null,
 }));
 const home = { stages, recommended_stage: 1, route: [stages[0]], next_lesson: 'cafe' };
-const detail = (stage, extra = {}) => ({ ...stages[stage - 1], id: 'attempt', hints: [], line: 'Your turn.',
+const detail = (stage, extra = {}) => ({ ...stages[stage - 1], stages, id: 'attempt', hints: [], line: 'Your turn.',
   completed_actions: [], question_id: 'first', success: '목표를 달성했어요', ...extra });
 const render = initialId => React.act(async () => root.render(React.createElement(App, { initialId })));
 const click = text => React.act(async () => { assert.ok(button(text), text); button(text).click(); });
-const choose = stage => React.act(async () => {
-  const select = document.querySelector('select');
-  select.value = String(stage);
-  select.dispatchEvent(new window.Event('change', { bubbles: true }));
-});
-
-test('first visit browses all five stages without starting and can start each stage independently', async () => {
+test('the journey starts at one and offers a single new lesson through each sequential unlock', async () => {
   const starts = [];
-  let stage;
+  let current = 1;
+  const progress = () => stages.map(item => ({ ...item, available: item.stage <= current, completed: item.stage < current }));
   globalThis.fetch = async (url, options) => {
-    if (url === '/api/learning') return response(home);
+    if (url === '/api/learning') return response({ ...home, stages: progress(), recommended_stage: current });
     if (url.startsWith('/api/learning/starts/')) {
-      const { lesson } = JSON.parse(options.body);
-      starts.push(lesson);
-      stage = stages.find(item => item.lesson_id === lesson).stage;
-      return response(detail(stage));
+      starts.push(JSON.parse(options.body).lesson);
+      return response(detail(current));
     }
     assert.equal(url, '/api/learning/attempts/attempt');
-    return response(detail(stage));
+    return response(detail(current, { stages: progress() }));
   };
   await render();
-  assert.equal(document.querySelector('select').value, '1');
-  assert.equal(document.querySelectorAll('select option').length, 5);
   for (const item of stages) {
-    await choose(item.stage);
-    assert.equal(starts.length, item.stage - 1);
-    await click(item.stage === 1 ? '▶ 연습 시작' : '수업 시작');
+    assert.equal(document.querySelector('.learning select'), null);
+    assert.equal(document.querySelectorAll('.learn-route li').length, 5);
+    assert.equal(document.querySelectorAll('.learn-route button').length, 0);
+    assert.match(document.querySelector('.learn-route [aria-current]').textContent, new RegExp(item.stage + '단계'));
+    await click(current === 1 ? '▶ 연습 시작' : '수업 시작');
     assert.equal(document.querySelector('h1').textContent, item.title);
+    current++;
     await click('‹ 회화 학습');
   }
   assert.deepEqual(starts, stages.map(item => item.lesson_id));
-  assert.doesNotMatch(document.body.textContent, /준비 중/);
 });
 
-test('a returning learner can resume, inspect a past result, and open the next stage without creating an attempt', async () => {
-  const resumed = { ...stages[3], active_id: 'open', result_id: 'done', completed: true };
+test('locked historical attempts remain readable without starting or replaying a locked stage', async () => {
+  const progress = stages.map(item => item.stage === 4 ? { ...item, active_id: 'open', result_id: 'done', completed: true } : item);
   const reads = [];
   globalThis.fetch = async url => {
     reads.push(url);
-    if (url === '/api/learning') return response({ ...home, recommended_stage: 4, stages: stages.map(s => s.stage === 4 ? resumed : s) });
-    if (url.endsWith('/open')) return response(detail(4, { question_id: 'second', line: 'Any questions?' }));
+    if (url === '/api/learning') return response({ ...home, stages: progress });
+    if (url.endsWith('/open')) return response(detail(4, { stages: progress, line: 'Any questions?' }));
     assert.ok(url.endsWith('/done'));
-    return response(detail(4, { completed: true, completion: 'independent', next_stage: stages[4] }));
+    return response(detail(4, { stages: progress, completed: true, completion: 'independent', next_stage: stages[4] }));
   };
   await render();
-  assert.equal(document.querySelector('select').value, '4');
-  await click('수업 이어하기');
+  await click('기존 수업 이어하기');
   assert.equal(document.querySelector('.learn-bubble').textContent, 'Any questions?');
   await click('‹ 회화 학습');
   await click('수업 결과 보기');
   assert.match(document.body.textContent, /4단계 완료/);
-  await click('다음 5단계 · 의견 조율');
-  assert.equal(document.querySelector('select').value, '5');
-  assert.ok(button('수업 시작'));
+  assert.equal(button('다시 도전하기'), undefined);
+  assert.equal(button('다음 5단계 · 의견 조율'), undefined);
   assert.equal(reads.filter(url => url.includes('/starts/')).length, 0);
+});
+
+test('an unlocked next stage opens from a result with its existing attempt id', async () => {
+  const next = { ...stages[4], available: true, active_id: 'opened' };
+  globalThis.fetch = async url => {
+    if (url.endsWith('/opened')) return response(detail(5, { stages }));
+    assert.ok(url.endsWith('/finished'));
+    return response(detail(4, { stages, completed: true, next_stage: next }));
+  };
+  await render('finished');
+  await click('다음 5단계 · 의견 조율');
+  assert.equal(document.querySelector('h1').textContent, stages[4].title);
 });
 
 test('a stage text answer is addressed to its question and a changed question clears the previous draft', async () => {
