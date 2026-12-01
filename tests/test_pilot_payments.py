@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.api import app
 from app import pilot_pass, pilot_payments as payments
-from app.db.models import PilotPass
+from app.db.models import PilotPass, PilotPayment
 from app.settings import get_settings
 
 API = '/api/payments/test'
@@ -27,6 +27,14 @@ def accounts(pg_db, monkeypatch):
         yield owner, other, UUID(owner.get('/api/auth/me').json()['id']), pg_db[1]
 
 
+def seed_order(accounts):
+    _, _, uid, scope = accounts
+    oid = uuid4()
+    with scope() as session:
+        session.add(PilotPayment(id=oid, user_id=uid, amount=4900, status='pending'))
+    return oid
+
+
 def test_closed_without_test_keys(accounts, monkeypatch):
     owner, _, uid, _ = accounts
     for key in ('', 'live_sk_fake'):
@@ -35,6 +43,10 @@ def test_closed_without_test_keys(accounts, monkeypatch):
         assert owner.get(API).json()['enabled'] is False
         assert owner.get(API).json()['clientKey'] is None
         assert owner.put(f'{API}/orders/{uuid4()}').status_code == 503
+    monkeypatch.setenv('TOSS_TEST_SECRET_KEY', 'test_sk_fixture')
+    get_settings.cache_clear()
+    assert owner.get(API).json()['clientKey'] is None
+    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 503
     assert pilot_pass.manage('issue', uid)['remaining'] == 3
 
 
@@ -42,13 +54,9 @@ def test_closed_without_test_keys(accounts, monkeypatch):
 def test_abandon_requires_ownership_and_cannot_grant(accounts, event, status, monkeypatch):
     owner, other, uid, _ = accounts
     monkeypatch.setattr(payments, 'gateway', lambda *args, **kwargs: pytest.fail('unexpected gateway request'))
-    retry_url = f'{API}/orders/{uuid4()}'
-    created = owner.put(retry_url).json()
-    oid = created['orderId']
+    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 503
+    oid = seed_order(accounts)
     url = f'{API}/orders/{oid}'
-    assert owner.put(retry_url).json() == {'orderId': oid, 'amount': 4900, 'status': 'pending'}
-    assert other.put(retry_url).json()['orderId'] != oid
-    assert owner.put(f'{API}/orders/{uuid4()}').json()['orderId'] == str(oid)
     assert other.post(url + '/' + event).status_code == 404
     with TestClient(app) as guest:
         assert guest.get(API).status_code == 401
@@ -61,7 +69,7 @@ def test_abandon_requires_ownership_and_cannot_grant(accounts, event, status, mo
 
 def test_confirm_retry_concurrency_and_refund_only_its_pass(accounts, monkeypatch):
     owner, other, uid, scope = accounts
-    oid = owner.put(f'{API}/orders/{uuid4()}').json()['orderId']
+    oid = seed_order(accounts)
     url = f'{API}/orders/{oid}'
     proof = {'paymentKey': 'synthetic-payment', 'amount': 4900}
     remote = {'orderId': str(oid), 'paymentKey': proof['paymentKey'], 'totalAmount':4900,
@@ -88,7 +96,7 @@ def test_confirm_retry_concurrency_and_refund_only_its_pass(accounts, monkeypatc
     assert all(k == 'confirming-' + str(oid) for _,path,k in requests if path == 'confirm')
     assert owner.post(url + '/confirm', json=proof).json()['status'] == 'paid'
     assert owner.post(url + '/fail').json()['status'] == 'paid'
-    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 409
+    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 503
     assert pilot_pass.status(uid)['remaining'] == 3
     with scope() as session:
         assert session.scalar(select(func.count()).select_from(PilotPass)) == 1
@@ -107,7 +115,7 @@ def test_confirm_retry_concurrency_and_refund_only_its_pass(accounts, monkeypatc
 
 def test_invalid_provider_proof_and_definitive_failure(accounts, monkeypatch):
     owner, _, uid, _ = accounts
-    oid = owner.put(f'{API}/orders/{uuid4()}').json()['orderId']
+    oid = seed_order(accounts)
     url = f'{API}/orders/{oid}'
     proof = {'paymentKey':'synthetic-key', 'amount':4900}
     monkeypatch.setattr(payments, 'gateway', lambda *a, **kw: (200, {'status':'DONE','orderId':str(oid)}))
@@ -117,7 +125,7 @@ def test_invalid_provider_proof_and_definitive_failure(accounts, monkeypatch):
     assert owner.post(url + '/sync').json()['status'] == 'failed'
     assert pilot_pass.status(uid)['status'] == 'none'
     pilot_pass.manage('issue', uid)
-    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 409
+    assert owner.put(f'{API}/orders/{uuid4()}').status_code == 503
 
 
 def test_transport_targets_only_toss_with_basic_auth_and_operation_key(monkeypatch):
@@ -152,7 +160,7 @@ def test_transport_targets_only_toss_with_basic_auth_and_operation_key(monkeypat
 
 def test_sync_provider_refund_preserves_later_manual_grant(accounts, monkeypatch):
     owner, _, uid, _ = accounts
-    oid = owner.put(f'{API}/orders/{uuid4()}').json()['orderId']
+    oid = seed_order(accounts)
     key = 'synthetic-key'
     url = f'{API}/orders/{oid}'
     remote = dict(orderId=str(oid), paymentKey=key, currency='KRW', totalAmount=4900, balanceAmount=4900, status='DONE')

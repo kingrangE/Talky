@@ -861,6 +861,7 @@ for (const result of ['assisted', 'independent']) {
     const followup = { line: 'Will you eat it here or take it with you?', goal: '영어로 답해 보세요.', state: 'open' };
     const stage = { attempt_id: id, result };
     const label = result === 'assisted' ? '도움받아 완료' : '혼자 해냄';
+    const offer = { title: '카페에서 주문 마무리하기', lesson_id: 'cafe-stage-two', selected: 'basic', recommended: 'basic' };
     let stageComplete = false;
     let starts = 0;
     globalThis.fetch = async (url, { method } = {}) => {
@@ -868,6 +869,8 @@ for (const result of ['assisted', 'independent']) {
       if (url.startsWith('/api/conversations?')) return response([]);
       if (url === '/api/learning') return response({ route: [{ ...lesson, completed: stageComplete, result_id: id,
         active_id: stageComplete ? null : id }],
+        stages: [{ stage: 1, title: '첫 주문', completed: stageComplete, available: true },
+          { stage: 2, title: offer.title, available: stageComplete }], next_course: stageComplete ? offer : null,
         next_lesson: stageComplete ? null : 'dessert-check', stage_completion: stageComplete ? stage : null });
       if (url === path) return response(stageComplete ? { ...lesson, completed: true, completion: result,
         stage_completion: stage, followup, turn: { status: 'evaluated', result: { outcome: 'achieved' } } } : lesson);
@@ -879,7 +882,12 @@ for (const result of ['assisted', 'independent']) {
         followup.state = 'skipped';
         return response({ ...lesson, completed: true, completion: result, stage_completion: stage, followup });
       }
-      if (url.startsWith('/api/learning/starts/')) starts++;
+      if (url.startsWith('/api/learning/starts/')) {
+        starts++;
+        return response({ id: 'stage-two-fixture', variant: 'basic' });
+      }
+      if (url === '/api/learning/attempts/stage-two-fixture') return response({ ...cafeView,
+        id: 'stage-two-fixture', lesson_id: offer.lesson_id, variant: 'basic', question_id: 'size', line: 'What size would you like?' });
       return response({}, 404);
     };
     const click = async name => React.act(async () => { cafeButton(name).click(); await tick(); });
@@ -905,9 +913,19 @@ for (const result of ['assisted', 'independent']) {
       await render();
       assert.match(document.querySelector('.learn-followup').textContent, /건너뛰었어요/);
       await click('학습 홈');
+      const select = document.querySelector('.learn-stage-picker select');
+      const selectStage = value => React.act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await selectStage('1');
       assert.equal(document.querySelector('.learn-done').textContent, label);
       assert.ok(cafeButton('복습하기'));
-      assert.equal(document.querySelectorAll('.learn-route small')[1].textContent, '준비 중');
+      await selectStage('2');
+      assert.equal(document.querySelector('.learn-course h2').textContent, offer.title);
+      await click('2단계 수업 시작');
+      assert.equal(starts, 1);
+      assert.equal(document.querySelector('.learn-bubble').textContent, 'What size would you like?');
     } finally { history.replaceState({}, '', '/'); }
   });
 }
@@ -1223,84 +1241,7 @@ test('card review recovers a lost start, hides the source, and returns to the su
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('Q11 survives login and transfers one text lesson to one conversation across retries and returns', async () => {
-  history.replaceState({}, '', '/?exam=exam-secret');
-  let signedIn = false, completed = false;
-  const chatKeys = [];
-  const lesson = { ...cafeView, lesson_id: 'opinion-reason', success: '완료' };
-  const startCalls = [], textCalls = [], starterCalls = [];
-  const answer = 'I prefer vegetables because we can share them.';
-  globalThis.fetch = async (url, options = {}) => {
-    if (url === '/api/auth/login') { signedIn = true; return response({}); }
-    if (url === '/api/auth/me') return signedIn ? response({ id: 'user', name: '테스트' }) : response({}, 401);
-    if (url.startsWith('/api/exam/')) {
-      if (url.endsWith('/session')) return response({ recovery_token: 'exam-secret', report: { status: 'partial',
-        payload: { items: [{ question_number: 5, score: 0 }, { question_number: 11, question_type: 'express_opinion', transcript: 'exam-private' }] } } });
-      return response({});
-    }
-    assert.doesNotMatch(location.href + url + (options.body || ''), /exam-secret|exam-private/);
-    if (url.startsWith('/api/conversations?')) return response([]);
-    if (url.startsWith('/api/learning/starts/')) {
-      assert.deepEqual(JSON.parse(options.body), { lesson: 'opinion-reason' });
-      startCalls.push(url);
-      return startCalls.length === 1 ? response({ detail: '다시 시도' }, 503) : response(lesson);
-    }
-    if (url === '/api/learning/attempts/fixture') return response({ ...lesson, completed, completion: completed ? 'independent' : null });
-    if (url.endsWith('/text')) {
-      assert.deepEqual(JSON.parse(options.body), { text: answer });
-      textCalls.push(url);
-      if (textCalls.length === 1) throw new Error('lost response');
-      completed = true;
-      return response({ id: 'turn', status: 'evaluated', result: { outcome: 'achieved' } });
-    }
-    if (url === '/api/conversations') {
-      chatKeys.push(options.headers['Idempotency-Key']);
-      if (chatKeys.length === 1) throw new Error('lost chat creation response');
-      return response({ id: 'chat' });
-    }
-    if (url.endsWith('/starter')) {
-      assert.deepEqual(JSON.parse(options.body), { topic: 'opinion-transfer' });
-      starterCalls.push(url);
-      return starterCalls.length === 1 ? response({ detail: '접수 확인 필요' }, 503) : response({ id: 'starter' });
-    }
-    if (url === '/api/conversations/chat') return response({ id: 'chat', messages: [], turns: [] });
-    throw new Error('unexpected request ' + url);
-  };
-  const click = async label => React.act(async () => {
-    const button = [...document.querySelectorAll('button')].find(b => b.textContent === label);
-    assert.ok(button, label); button.click(); await tick();
-  });
-  try {
-    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-    await click('로그인하고 의견과 이유 수업 시작');
-    assert.ok(document.querySelector('.auth-form')); assert.equal(startCalls.length, 0);
-    await React.act(async () => {
-      document.querySelector('.auth-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-      await tick();
-    });
-    await click('다시 불러오기');
-    assert.equal(startCalls.length, 2); assert.equal(startCalls[0], startCalls[1]);
-    const input = document.querySelector('#opinion-answer');
-    await React.act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, answer);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await click('답변 보내기'); assert.equal(input.value, answer);
-    await click('답변 보내기'); assert.equal(textCalls.length, 2); assert.equal(textCalls[0], textCalls[1]);
-    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
-    const transfer = '새 상황에서 자유대화로 연습하기';
-    await React.act(async () => { const button = cafeButton(transfer); button.click(); button.click(); await tick(); });
-    await click(transfer); await click(transfer);
-    assert.equal(starterCalls.length, 2); assert.equal(starterCalls[0], starterCalls[1]);
-    await click('‹ 수업 결과로 돌아가기'); await click(transfer);
-    assert.equal(starterCalls.length, 3); assert.equal(new Set(starterCalls).size, 1);
-    assert.deepEqual(chatKeys, Array(4).fill('fixture'));
-    await click('‹ 수업 결과로 돌아가기'); await click('‹ 시험 결과로 돌아가기');
-    assert.ok(document.querySelector('.exam-report'));
-  } finally { history.replaceState({}, '', '/'); }
-});
-
-test('an independent lesson starts from learning home and Q5 alone offers no exam transfer', async () => {
+test('a Q11 report keeps its feedback and an opinion lesson can start independently', async () => {
   history.replaceState({}, '', '/?exam=1');
   let starts = 0;
   globalThis.fetch = async (url, options = {}) => {
@@ -1308,7 +1249,7 @@ test('an independent lesson starts from learning home and Q5 alone offers no exa
     if (url.startsWith('/api/conversations?')) return response([]);
     if (url === '/api/exam/quota') return response({});
     if (url === '/api/exam/session') return response({ report: { status: 'partial',
-      payload: { items: [{ question_number: 5, question_type: 'respond_question', score: 0 }] } } });
+      payload: { items: [{ question_number: 11, question_type: 'express_opinion', score: 2, transcript: 'Retained answer' }] } } });
     if (url === '/api/learning') return response({ route: [], next_lesson: null });
     const lesson = { ...cafeView, lesson_id: 'opinion-reason' };
     if (url.startsWith('/api/learning/starts/')) {
@@ -1321,6 +1262,7 @@ test('an independent lesson starts from learning home and Q5 alone offers no exa
   try {
     await React.act(async () => { root.render(React.createElement(App)); await tick(); });
     assert.ok(document.querySelector('.exam-report'));
+    assert.match(document.querySelector('.exam-report').textContent, /Q11.*Retained answer/);
     assert.doesNotMatch(document.querySelector('.exam-report').textContent, /의견과 이유 수업 시작/);
     await React.act(async () => {
       [...document.querySelectorAll('nav button')].find(b => b.textContent === '회화 학습').click();
@@ -1367,74 +1309,26 @@ test('failed typed evaluation restores the submitted answer on return and retrie
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('guests can find the practice sequence and sign in without reserving a pilot session', async () => {
+test('a signed-in legacy bookmark opens learning without starting a lesson or loading a pass', async () => {
   history.replaceState({}, '', '/?practice=1');
   const requests = [];
-  globalThis.fetch = async (url, options = {}) => {
-    requests.push([url, options.method]);
-    return response({}, 401);
-  };
-  try {
-    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-    const main = document.querySelector('.practice-home');
-    assert.equal(document.activeElement, main.querySelector('h1'));
-    assert.equal(main.querySelector('ol').children.length, 3);
-    assert.equal(main.querySelector('a.primary').getAttribute('href'), '/?exam=1');
-    assert.equal(main.querySelector('a.quiet').getAttribute('href'), '/?practice=login');
-    assert.deepEqual(requests, [['/api/auth/me', undefined]]);
-  } finally { history.replaceState({}, '', '/'); }
-});
-
-test('a pass holder explicitly starts or resumes with one request ID after a lost response', async () => {
-  history.replaceState({}, '', '/?practice=1');
-  const starts = [];
-  globalThis.fetch = async (url, options = {}) => {
-    if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
-    if (url.startsWith('/api/conversations?')) return response([]);
-    if (url === '/api/learning/pilot-pass') return response({ status: 'active', remaining: 2, expires_at: '2026-12-04T15:00:00Z' });
-    if (url.startsWith('/api/learning/pilot-pass/starts/')) {
-      assert.equal(options.method, 'PUT'); assert.equal(options.body, undefined);
-      starts.push(url);
-      if (starts.length === 1) throw new Error('response lost');
-      return response({ id: 'fixture', pilot: true });
-    }
-    if (url === '/api/learning/attempts/fixture') return response({ ...cafeView, pilot: true, lesson_id: 'opinion-reason' });
-    throw new Error('unexpected request ' + url);
-  };
-  try {
-    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-    assert.match(document.querySelector('.practice-home').textContent, /남은 회차 2회/);
-    assert.equal(starts.length, 0);
-    const button = [...document.querySelectorAll('.practice-block button')].find(b => b.textContent.includes('이어하기'));
-    await React.act(async () => { button.click(); button.click(); await tick(); });
-    assert.equal(starts.length, 1);
-    assert.ok(document.querySelector('.practice-home [role=alert]'));
-    await React.act(async () => { button.click(); await tick(); });
-    assert.deepEqual(starts, [starts[0], starts[0]]);
-    assert.equal(new URLSearchParams(location.search).get('lesson'), 'fixture');
-    assert.ok(document.querySelector('.learning a[href="/?practice=1"]'));
-  } finally { history.replaceState({}, '', '/'); }
-});
-
-test('an exhausted pilot can compare retained answers without starting a new round', async () => {
-  history.replaceState({}, '', '/?practice=1');
-  const answers = [{ round: 2, answer: 'Vegetables give us fresh food.' }, { round: 3, answer: null }];
   globalThis.fetch = async url => {
+    requests.push(url);
     if (url === '/api/auth/me') return response({ id: 'u', name: '테스트' });
     if (url.startsWith('/api/conversations?')) return response([]);
-    if (url === '/api/learning/pilot-pass') return response({ status: 'exhausted', remaining: 0, review_answers: answers });
+    if (url === '/api/learning') return response({ route: [] });
     throw new Error('unexpected request ' + url);
   };
   try {
     await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-    const review = document.querySelector('.pilot-review');
-    assert.deepEqual([...review.querySelectorAll('dt')].map(n => n.textContent), ['2회차 · 이전 답', '3회차 · 이번 답']);
-    assert.deepEqual([...review.querySelectorAll('dd')].map(n => n.textContent), [answers[0].answer, '보관된 답변이 없어요.']);
-    assert.doesNotMatch(document.querySelector('.practice-home').textContent, /회차 시작 또는 이어하기/);
+    assert.equal(location.search, '?learning=1');
+    assert.ok(document.querySelector('.learning'));
+    assert.doesNotMatch(document.querySelector('.app-shell').textContent, /통합 말하기 연습/);
+    assert.deepEqual(requests.sort(), ['/api/auth/me', '/api/conversations?offset=0', '/api/learning']);
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('signup uses the login session and recovers an interrupted automatic login at the pilot destination', async () => {
+test('signup uses the login session and recovers an interrupted automatic login at the learning destination', async () => {
   history.replaceState({}, '', '/?practice=login');
   let registered = 0, logins = 0, authenticated = false;
   globalThis.fetch = async (url, options = {}) => {
@@ -1447,7 +1341,7 @@ test('signup uses the login session and recovers an interrupted automatic login 
       authenticated = true; return response({ id: 'u' });
     }
     if (url.startsWith('/api/conversations?')) return response([]);
-    if (url === '/api/learning/pilot-pass') return response({ status: 'none' });
+    if (url === '/api/learning') return response({ route: [] });
     throw new Error('unexpected request ' + url);
   };
   const fill = async (id, value) => React.act(async () => {
@@ -1470,12 +1364,13 @@ test('signup uses the login session and recovers an interrupted automatic login 
     assert.equal(document.querySelector('#password').type, 'password');
     await fill('password', 'test-example'); await submit();
     assert.equal(registered, 1); assert.equal(logins, 2);
-    assert.ok(document.querySelector('.practice-home'));
+    assert.ok(document.querySelector('.learning'));
+    assert.equal(location.search, '?learning=1');
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('Google retry refreshes the nonce and resumes the pilot without a profile form', async () => {
-  history.replaceState({}, '', '/?practice=login');
+test('Google retry refreshes the nonce and resumes learning without a profile form', async () => {
+  history.replaceState({}, '', '/?learning=1&lesson=fixture&fromExam=1');
   const nonces = [], credentials = [];
   let callback, configs = 0, signedIn = false;
   window.google = { accounts: { id: {
@@ -1494,7 +1389,7 @@ test('Google retry refreshes the nonce and resumes the pilot without a profile f
     }
     if (url === '/api/auth/me') return signedIn ? response({ id: 'u', name: '학습자' }) : response({}, 401);
     if (url.startsWith('/api/conversations?')) return response([]);
-    if (url === '/api/learning/pilot-pass') return response({ status: 'none' });
+    if (url === '/api/learning/attempts/fixture') return response(cafeView);
     throw new Error('unexpected request ' + url);
   };
   try {
@@ -1508,6 +1403,38 @@ test('Google retry refreshes the nonce and resumes the pilot without a profile f
     assert.deepEqual(nonces, ['nonce-1', 'nonce-2']);
     await React.act(async () => { await callback({ credential: 'synthetic-second' }); await tick(); });
     assert.deepEqual(credentials, [{ credential: 'synthetic-first' }, { credential: 'synthetic-second' }]);
-    assert.ok(document.querySelector('.practice-home'));
+    assert.ok(document.querySelector('.learning'));
+    assert.equal(location.search, '?learning=1&lesson=fixture');
+    assert.ok(document.querySelector('.learn-bubble'));
   } finally { delete window.google; history.replaceState({}, '', '/'); }
+});
+
+test('an existing test order can return from checkout without reopening ordering', async () => {
+  const orderId = 'existing-order';
+  history.replaceState({}, '', '/?practice=login&testPayment=success&checkoutOrder=existing-order&orderId=existing-order&paymentKey=fixture&amount=4900');
+  window.sessionStorage.setItem('talky:test-checkout:u', orderId);
+  const mutations = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/auth/me') return response({ id: 'u', name: 'learner' });
+    if (url.startsWith('/api/conversations?')) return response([]);
+    if (url === '/api/learning') return response({ route: [] });
+    if (url === '/api/payments/test') return response({ enabled: false, amount: 4900 });
+    if (url === '/api/payments/test/orders/existing-order/confirm') {
+      mutations.push([options.method, JSON.parse(options.body)]);
+      return response({ orderId, status: 'paid' });
+    }
+    throw new Error('unexpected request ' + url);
+  };
+  try {
+    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+    await React.act(async () => { await tick(); });
+    assert.deepEqual(mutations, [['POST', { paymentKey: 'fixture', amount: 4900 }]]);
+    assert.equal(location.search, '?learning=1');
+    assert.match(document.querySelector('.app-shell').textContent, /승인 완료/);
+    assert.equal(window.sessionStorage.getItem('talky:test-checkout:u'), null);
+    assert.equal(document.querySelector('script[src*="tosspayments"]'), null);
+  } finally {
+    history.replaceState({}, '', '/');
+    window.sessionStorage.removeItem('talky:test-checkout:u');
+  }
 });

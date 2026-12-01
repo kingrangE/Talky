@@ -68,7 +68,7 @@ def judgement(monkeypatch, transcript, *, size=None, serving=None, uncertain=Fal
 def test_stage_two_paths_and_question_fencing(cafe, monkeypatch, variant, first):
     owner, other, scope, _ = cafe
     choose = '/api/learning/stage-two/selection'
-    assert owner.put(choose, json={'variant': variant}).status_code == 409
+    assert owner.put(choose, json={'variant': variant}).status_code == 200
     check = stage_one(owner, monkeypatch, answer=variant == 'challenge')
     assert owner.put(choose, json={'variant': 'other'}).status_code == 422
     assert owner.put(choose, json={'variant': variant}).json()['selected'] == variant

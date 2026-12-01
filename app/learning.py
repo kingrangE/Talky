@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import learning_stage_two as stage_two
-from app import learning_cards, learning_review, pilot_pass
+from app import learning_cards, learning_curriculum as curriculum, learning_review, pilot_pass
 from app.audio import neural2
 from app.audio.validation import validate_audio
 from app.conversation import _discard
@@ -33,7 +33,7 @@ MAX_TRIES = 3
 WORK = ('queued', 'processing')
 CATALOG_QUEUE_PREFIX = 'catalog_v1_'
 PILOT_QUEUE_PREFIX = 'pilot_v1_'
-TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, PILOT_QUEUE_PREFIX, stage_two.QUEUE_PREFIX, learning_review.QUEUE_PREFIX)
+TURN_PREFIXES = ('', CATALOG_QUEUE_PREFIX, PILOT_QUEUE_PREFIX, stage_two.QUEUE_PREFIX, curriculum.QUEUE_PREFIX, learning_review.QUEUE_PREFIX)
 TURN_WORK = tuple(prefix + status for prefix in TURN_PREFIXES for status in WORK)
 ACTIVE = (*TURN_WORK, *(prefix + 'confirm' for prefix in TURN_PREFIXES))
 
@@ -66,7 +66,7 @@ def public_turn(turn, attempt):
         return None
     expired = turn.status in ACTIVE and turn.expires_at <= now()
     status = 'failed' if expired else turn.status.removeprefix(
-        CATALOG_QUEUE_PREFIX).removeprefix(PILOT_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX).removeprefix(learning_review.QUEUE_PREFIX)
+        CATALOG_QUEUE_PREFIX).removeprefix(PILOT_QUEUE_PREFIX).removeprefix(stage_two.QUEUE_PREFIX).removeprefix(curriculum.QUEUE_PREFIX).removeprefix(learning_review.QUEUE_PREFIX)
     result = {'error_code': 'expired'} if expired else turn.result
     if result and 'guidance' in result:
         result = {key: value for key, value in result.items() if key != 'expression_notes'}
@@ -126,7 +126,7 @@ def answered_followup(attempt, turn):
 
 
 def current_question(attempt):
-    if attempt.lesson == stage_two.LESSON:
+    if attempt.stage_two_progress is not None:
         return stage_two.next_question(attempt.definition, attempt.stage_two_progress['actions'])
     return None
 
@@ -146,7 +146,8 @@ def public_attempt(session, attempt, *, include_offer=False):
     last = latest_turn(session, attempt.id, question=question)
     completed = attempt.completed_at is not None
     definition = attempt.definition
-    is_stage_two = attempt.lesson == stage_two.LESSON
+    number = (1 if attempt.lesson in LESSONS else curriculum.STAGES.index(attempt.lesson) + 2
+              if attempt.lesson in curriculum.STAGES else None)
     prompt = current_prompt(attempt, question)
     followup = None
     if completed and 'followup' in definition:
@@ -178,10 +179,14 @@ def public_attempt(session, attempt, *, include_offer=False):
             'card_sources': [] if review else learning_cards.visible_sources(session, attempt, hints, last),
             **({'review_card_id': attempt.review_card_id} if review else {}),
             'question_id': question, 'variant': definition.get('variant'),
-            'completed_actions': [stage_two.ACTION_LABELS[action] for action in progress['actions']] if progress else [],
+            'completed_actions': [(definition['questions'][action]['label'] if attempt.lesson in curriculum.LESSONS
+                                   else stage_two.ACTION_LABELS[action]) for action in progress['actions']] if progress else [],
+            'stage': number,
+            'next_stage': (stage_summary(session, attempt.user_id, number + 1)[0]
+                           if include_offer and completed and (attempt.lesson == CHECK or number in (2, 3, 4)) else None),
             'followup': followup, 'completion': (
                 'assisted' if progress['assisted'] else 'independent'
-            ) if completed and is_stage_two else completion_result(last) if completed else None,
+            ) if completed and progress is not None else completion_result(last) if completed else None,
             'stage_completion': stage,
             'next_course': stage_two_offer(session, attempt.user_id, stage)
             if include_offer and completed and attempt.lesson in (CHECK, stage_two.LESSON) else None,
@@ -260,6 +265,10 @@ def account_recommendation(session, uid):
 def stage_two_offer(session, uid, stage):
     if not stage or not stage_two_available(session, uid):
         return None
+    return variant_offer(session, uid)
+
+
+def variant_offer(session, uid):
     saved = account_recommendation(session, uid)
     recommendation = saved.recommendation
     selected = stage_two.template(saved.selected or recommendation['recommended'])['variant']
@@ -275,11 +284,20 @@ def select_variant(uid, variant):
         raise HTTPException(422, '도움, 기본, 도전 중에서 골라 주세요.')
     with session_scope() as session:
         lock_account(session, uid)
-        require_available(session, uid, stage_two.LESSON)
-        offer = stage_two_offer(session, uid, stage_completion(session, uid))
+        offer = variant_offer(session, uid)
         session.flush()
         session.get(LearningRecommendation, uid).selected = variant
         return {**offer, 'selected': variant}
+
+
+def stage_summary(session, uid, number):
+    lesson = curriculum.STAGES[number - 2]
+    active, completed = progress(session, uid, lesson)
+    definition = (active.definition if active else stage_two.template('basic')
+                  if number == 2 else curriculum.LESSONS[lesson])
+    return ({'stage': number, 'lesson_id': lesson, **scene(definition), 'available': True,
+             'active_id': active.id if active else None, 'result_id': completed.id if completed else None,
+             'completed': completed is not None}, active)
 
 
 def home(uid):
@@ -288,8 +306,11 @@ def home(uid):
         stage = stage_completion(session, uid)
         route = []
         next_lesson = None
+        open_attempts = []
         for lesson, definition in LESSONS.items():
             active, completed = progress(session, uid, lesson)
+            if active:
+                open_attempts.append((1, active))
             item = {'lesson_id': lesson, **scene(active.definition if active else definition),
                     'active_id': active.id if active else None, 'result_id': completed.id if completed else None,
                     'completed': completed is not None}
@@ -297,7 +318,26 @@ def home(uid):
                 next_lesson = lesson
             item['available'] = completed is not None or next_lesson == lesson
             route.append(item)
-        return {**{key: route[0][key] for key in ('completed', 'active_id', 'result_id')},
+        course = next((item for item in route if item['lesson_id'] == next_lesson), route[-1])
+        first = {**course, 'stage': 1, 'completed': stage is not None,
+                 'result_id': stage['attempt_id'] if stage else None}
+        stages = [first]
+        for number in range(2, 6):
+            summary, active = stage_summary(session, uid, number)
+            stages.append(summary)
+            if active:
+                open_attempts.append((number, active))
+        recommended = next((item['stage'] for item in stages if not item['completed']), None)
+        if open_attempts:
+            activity = dict(session.execute(select(LearningTurn.attempt_id, func.max(LearningTurn.created_at))
+                            .where(LearningTurn.attempt_id.in_([a.id for _, a in open_attempts]))
+                            .group_by(LearningTurn.attempt_id)).all())
+            recommended, _ = max(open_attempts, key=lambda pair: activity.get(pair[1].id, pair[1].created_at))
+            first_open = [a for n, a in open_attempts if n == 1]
+            if first_open:
+                resume = max(first_open, key=lambda a: activity.get(a.id, a.created_at))
+                first.update(lesson_id=resume.lesson, active_id=resume.id, **scene(resume.definition))
+        return {'stages': stages, 'recommended_stage': recommended, **{key: route[0][key] for key in ('completed', 'active_id', 'result_id')},
                 'route': route, 'next_lesson': next_lesson, 'stage_completion': stage,
                 'next_course': stage_two_offer(session, uid, stage)}
 
@@ -305,9 +345,7 @@ def home(uid):
 def require_available(session, uid, lesson):
     if lesson in ('cafe', OPINION_REASON['lesson_id']):
         return
-    if lesson == stage_two.LESSON:
-        if not stage_two_available(session, uid):
-            raise HTTPException(409, '1단계 확인과 선택 연습을 먼저 마무리해 주세요.')
+    if lesson in curriculum.STAGES:
         return
     if lesson not in LESSONS:
         raise missing()
@@ -377,6 +415,9 @@ def start(uid, rid, lesson, variant=None, *, pilot=False):
                         variant = recommendation.selected or recommendation.recommendation['recommended']
                     definition = stage_two.template(variant)
                     progress_state = {'actions': [], 'assisted': False}
+                elif lesson in curriculum.LESSONS:
+                    definition = curriculum.LESSONS[lesson]
+                    progress_state = {'actions': [], 'assisted': False}
                 elif lesson == OPINION_REASON['lesson_id']:
                     definition = OPINION_REASON
                 else:
@@ -389,7 +430,7 @@ def start(uid, rid, lesson, variant=None, *, pilot=False):
             else:
                 # A resumed request still needs to replay to this exact attempt after completion.
                 session.add(LearningStart(user_id=uid, request_id=rid, attempt_id=attempt.id))
-        if not attempt.completed_at or attempt.lesson != stage_two.LESSON:
+        if not attempt.completed_at or attempt.stage_two_progress is None:
             enqueue_speech(session, current_prompt(attempt, current_question(attempt)))
         if 'followup' in attempt.definition:
             enqueue_speech(session, followup_definition(attempt.definition))
@@ -486,7 +527,7 @@ def submit(uid, aid, rid, data: bytes | str, followup=False, question=None, *, r
         digest = sha256(data).hexdigest()
     with session_scope() as session:
         attempt = owned(session, uid, aid)
-        if answer is not None and attempt.lesson != OPINION_REASON['lesson_id']:
+        if answer is not None and attempt.lesson != OPINION_REASON['lesson_id'] and attempt.stage_two_progress is None:
             raise HTTPException(409, '이 수업에서는 녹음으로 답해 주세요.')
         existing = turn_for(session, uid, rid)
         if existing is not None:
@@ -527,7 +568,7 @@ def submit(uid, aid, rid, data: bytes | str, followup=False, question=None, *, r
             if attempt.pilot_pass_id is not None:
                 queued = PILOT_QUEUE_PREFIX + 'queued'
             if question:
-                queued = stage_two.QUEUE_PREFIX + 'queued'
+                queued = (curriculum.QUEUE_PREFIX if attempt.lesson in curriculum.LESSONS else stage_two.QUEUE_PREFIX) + 'queued'
             if attempt.review_card_id is not None:
                 queued = learning_review.QUEUE_PREFIX + 'queued'
             turn = LearningTurn(user_id=uid, attempt_id=aid, request_id=rid, digest=digest, followup=followup,
@@ -753,7 +794,7 @@ def process_clerk(job):
 def process_turn(job):
     from app.agents.nodes.stt import transcribe_conversation
     from app.errors import UserFacingError
-    from app.learning_evaluation import evaluate, evaluate_cafe, evaluate_review
+    from app.learning_evaluation import evaluate, evaluate_question, evaluate_review
     from app.runtime import require_budget
 
     with session_scope() as session:
@@ -793,7 +834,7 @@ def process_turn(job):
                 row.status = active_status(row, 'confirm')
                 row.lease_until = None
                 return
-    outcome = (evaluate_review if review else evaluate_cafe if question else evaluate)(definition, transcript, language)
+    outcome = (evaluate_review if review else evaluate_question if question else evaluate)(definition, transcript, language)
     require_budget(0)
     with session_scope() as session:
         if not review and (question or (not followup and outcome.outcome == 'achieved')):

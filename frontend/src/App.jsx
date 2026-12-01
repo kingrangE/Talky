@@ -5,7 +5,7 @@ import { Icon, Mark } from './icons.jsx';
 import GoogleLogin from './GoogleLogin.jsx';
 import { Exam } from './Exam.jsx';
 import Learning from './Learning.jsx';
-import Practice from './Practice.jsx';
+import TestPayment from './TestPayment.jsx';
 import ExpressionCards from './ExpressionCards.jsx';
 import { streamPcm } from './pcm.js';
 
@@ -176,7 +176,7 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
   </div>;
 }
 
-function Auth({ onLogin, onGuest, opinionStart, practiceLogin, learningLogin }) {
+function Auth({ onLogin, onGuest, learningLogin }) {
   const [googleReady, setGoogleReady] = useState(null);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [localOpen, setLocalOpen] = useState(false);
@@ -230,7 +230,7 @@ function Auth({ onLogin, onGuest, opinionStart, practiceLogin, learningLogin }) 
   }
   return <main className="auth-layout"><section className="auth-story"><a className="brand" href="/"><Mark/>talky<span className="brand-period">.</span></a><div className="auth-copy"><span className="intro-line">나답게 말하는 영어</span><h1>하고 싶은 이야기부터<br/>시작해 보세요.</h1><p>잠깐의 일상도, 길었던 하루도.<br/>Talky와 나누며 나만의 영어를 만들어 가요.</p><div className="conversation-preview" aria-hidden="true"><span>오늘은 새로운 도전을 했어요.</span><span>I tried something new today.</span></div></div><p className="auth-foot">조금 서툴러도 괜찮아요.</p></section>
     <section className="auth-form-panel"><div className="auth-options"><h1>{showLocal && signup ? '새 계정 만들기' : 'Talky 로그인'}</h1>
-      <p>{opinionStart ? '선택한 의견과 이유 말하기 수업으로 이어져요.' : practiceLogin ? '이어서 내 파일럿 이용권과 남은 회차를 확인해요.' : learningLogin ? '선택한 회화 학습으로 돌아가요.' : '내 계정에서 대화와 학습 기록을 이어가세요.'}</p>
+      <p>{learningLogin ? '선택한 회화 학습으로 돌아가요.' : '내 계정에서 대화와 학습 기록을 이어가세요.'}</p>
       <GoogleLogin onLogin={onLogin} onReady={setGoogleReady} onBusy={setGoogleBusy} localActive={busy}/>
       {googleReady !== false && <button type="button" className="local-choice quiet" aria-expanded={localOpen} disabled={busy || googleBusy} onClick={() => setLocalOpen(!localOpen)}>아이디로 계속하기</button>}
       {showLocal && <form className="auth-form" onSubmit={submit} onFocus={() => setLocalOpen(true)} onChange={() => { if (error) { setError(''); setField(''); } }}>
@@ -244,7 +244,7 @@ function Auth({ onLogin, onGuest, opinionStart, practiceLogin, learningLogin }) 
       <input id="password" name="password" type={visible ? 'text' : 'password'} autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} maxLength={signup ? undefined : 128} required aria-invalid={field === 'password'} aria-describedby={field === 'password' ? 'auth-error' : signup ? 'password-rule' : undefined}/>
       {signup && <><small id="password-rule">8~24자로 입력해 주세요.</small><label htmlFor="repeat">비밀번호 확인</label><input id="repeat" name="repeat" type={visible ? 'text' : 'password'} autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} required aria-invalid={field === 'repeat'} aria-describedby={field === 'repeat' ? 'auth-error' : undefined}/></>}
       {error && <p id="auth-error" className="notice" role="alert">{error}</p>}
-      <button className="primary auth-submit" disabled={busy}>{busy ? '확인하고 있어요…' : signup ? '가입하고 계속하기' : '로그인'}</button></form>}<button type="button" className="guest-exam text-button" onClick={onGuest}>로그인 없이 모의고사 체험</button><a className="guest-exam text-button" href="/?practice=1">통합 말하기 연습 둘러보기</a>
+      <button className="primary auth-submit" disabled={busy}>{busy ? '확인하고 있어요…' : signup ? '가입하고 계속하기' : '로그인'}</button></form>}<button type="button" className="guest-exam text-button" onClick={onGuest}>로그인 없이 모의고사 체험</button>
     </div></section></main>;
 }
 
@@ -265,7 +265,7 @@ const queuedOrProcessing = turn => ['queued', 'processing'].includes(turn.status
 const hasPublishedMessages = turn => turn.result?.user_message_id || turn.result?.assistant_message_id;
 const turnRefreshMs = turn => turn?.has_input_audio && !turn.input_text ? 400 : 1500;
 
-export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user, onReturnLesson }) {
+export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [locals, setLocals] = useState([]);
@@ -278,8 +278,6 @@ export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user, o
   const [titleError, setTitleError] = useState('');
   const titleRevision = useRef(0);
   const [updateAvailable, setUpdateAvailable] = useState(false);
-  const heading = useRef(null);
-  useEffect(() => { if (onReturnLesson) heading.current?.focus(); }, [cid]);
   const bottom = useRef(null);
   const current = useRef(cid);
   const inFlight = useRef(false);
@@ -500,10 +498,9 @@ export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user, o
     {updateAvailable && <div className="notice" role="status">새 기능이 업데이트됐어요. 보내지 않은 녹음이 있다면 먼저 보내 주세요. <button className="text-button" onClick={() => window.location.reload()}>최신 화면 불러오기</button></div>}
     <header className="conversation-header">
       <div className="conversation-heading">
-        {onReturnLesson && <button className="quiet" onClick={onReturnLesson}>‹ 수업 결과로 돌아가기</button>}
         <span className="section-kicker">영어 회화</span>
         {title === null ? <div className="conversation-title">
-          <h1 ref={heading} tabIndex={-1}>{data?.title && data.title !== 'New Conversation' ? data.title : '새로운 대화'}</h1>
+          <h1>{data?.title && data.title !== 'New Conversation' ? data.title : '새로운 대화'}</h1>
           {(!cid || data) && <button className="quiet" onClick={() => {
             setTitle(data?.title === 'New Conversation' ? '' : data?.title || '');
             setTitleError('');
@@ -556,18 +553,26 @@ export default function App() {
   const [error, setError] = useState('');
   const [list, setList] = useState([]);
   const [page, setPage] = useState(0);
-  const [cid, setCid] = useState(new URLSearchParams(location.search).get('c'));
-  const [view, setView] = useState(() => {
-    const params = new URLSearchParams(location.search);
-    return params.has('practice') ? 'practice' : params.has('learning') ? 'learning' : params.has('exam') ? 'exam' : 'chat';
+  const [entryUrl] = useState(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has('practice')) {
+      if (url.searchParams.has('testPayment')) {
+        url.searchParams.delete('practice');
+        url.searchParams.set('learning', '1');
+      } else url.search = '?learning=1';
+    } else {
+      for (const key of ['opinionStart', 'fromExam', 'returnLesson']) url.searchParams.delete(key);
+    }
+    return url;
   });
-  const [learningAttempt, setLearningAttempt] = useState(() => new URLSearchParams(location.search).get('lesson'));
-  const [learningCards, setLearningCards] = useState(() => new URLSearchParams(location.search).has('cards'));
-  const [cardId, setCardId] = useState(() => new URLSearchParams(location.search).get('card'));
-  const [reviewId, setReviewId] = useState(() => new URLSearchParams(location.search).get('review'));
-  const [opinionStart, setOpinionStart] = useState(() => new URLSearchParams(location.search).get('opinionStart'));
-  const fromExam = new URLSearchParams(location.search).has('fromExam');
-  const returnLesson = new URLSearchParams(location.search).get('returnLesson');
+  const params = entryUrl.searchParams;
+  const [paymentReturn, setPaymentReturn] = useState(() => params.has('testPayment'));
+  const [cid, setCid] = useState(params.get('c'));
+  const [view, setView] = useState(params.has('learning') ? 'learning' : params.has('exam') ? 'exam' : 'chat');
+  const [learningAttempt, setLearningAttempt] = useState(params.get('lesson'));
+  const [learningCards, setLearningCards] = useState(params.has('cards'));
+  const [cardId, setCardId] = useState(params.get('card'));
+  const [reviewId, setReviewId] = useState(params.get('review'));
   const [navOpen, setNavOpen] = useState(false);
   const shelfVisited = useRef(false);
   async function checkLogin() {
@@ -575,14 +580,13 @@ export default function App() {
     try { setUser(await api('/auth/me')); }
     catch (err) { if (err.status === 401) setUser(null); else setError(err.message); }
   }
-  useEffect(() => { void checkLogin(); const expired = () => {
-    const url = new URL(location.href);
-    if (url.searchParams.has('practice')) {
-      url.searchParams.set('practice', 'login');
-      history.replaceState({}, '', url);
-    }
-    setUser(null);
-  }; window.addEventListener('talky:unauthorized', expired); return () => window.removeEventListener('talky:unauthorized', expired); }, []);
+  useEffect(() => {
+    if (entryUrl.href !== location.href) history.replaceState(history.state, '', entryUrl);
+    void checkLogin();
+    const expired = () => setUser(null);
+    window.addEventListener('talky:unauthorized', expired);
+    return () => window.removeEventListener('talky:unauthorized', expired);
+  }, []);
   async function refresh() {
     if (!user) return;
     try { setList(await api(`/conversations?offset=${page * 50}`)); }
@@ -603,45 +607,17 @@ export default function App() {
   }, []);
   function choose(id) { setCid(id); openView('chat'); const url = new URL(location.href); if (id) url.searchParams.set('c', id); else url.searchParams.delete('c'); history.replaceState({}, '', url); }
   function openView(next) {
-    setOpinionStart(null); setView(next); setNavOpen(false); setLearningAttempt(null); setLearningCards(false);
+    setPaymentReturn(false);
+    setView(next); setNavOpen(false); setLearningAttempt(null); setLearningCards(false);
     setCardId(null); setReviewId(null);
     const url = new URL(location.href);
-    for (const param of ['practice', 'exam', 'tts', 'learning', 'lesson', 'cards', 'card', 'review', 'opinionStart', 'fromExam', 'returnLesson']) url.searchParams.delete(param);
+    for (const param of ['exam', 'tts', 'learning', 'lesson', 'cards', 'card', 'review', 'testPayment', 'checkoutOrder', 'orderId', 'paymentKey', 'amount', 'code', 'message']) url.searchParams.delete(param);
     if (next !== 'chat') url.searchParams.set(next, '1');
     history.replaceState({}, '', url);
   }
-  function startOpinionLesson(fromResult) {
-    openView('learning');
-    const id = crypto.randomUUID();
-    const url = new URL(location.href);
-    url.searchParams.set('opinionStart', id);
-    if (fromResult) url.searchParams.set('fromExam', '1');
-    history.replaceState({}, '', url);
-    setOpinionStart(id);
-  }
-  function openTransfer(chatId) {
-    choose(chatId);
-    const url = new URL(location.href);
-    url.searchParams.set('returnLesson', learningAttempt);
-    if (fromExam) url.searchParams.set('fromExam', '1');
-    history.replaceState({}, '', url);
-    void refresh();
-  }
-  function backToLesson() {
-    openView('learning');
-    openLearningAttempt(returnLesson);
-    if (fromExam) {
-      const url = new URL(location.href);
-      url.searchParams.set('fromExam', '1');
-      history.replaceState({}, '', url);
-    }
-  }
   function openLearningAttempt(id) {
-    setOpinionStart(null);
     setLearningAttempt(id);
     const url = new URL(location.href);
-    url.searchParams.delete('opinionStart');
-    if (!id) url.searchParams.delete('fromExam');
     if (id) url.searchParams.set('lesson', id);
     else url.searchParams.delete('lesson');
     history.replaceState({}, '', url);
@@ -666,13 +642,13 @@ export default function App() {
     history.replaceState({}, '', url);
   }
   if (user === undefined) return <main className="loading-screen"><div className="brand"><Mark/>talky.</div><p role="status">대화를 준비하고 있어요…</p><Notice>{error}</Notice>{error && <button className="primary" onClick={checkLogin}>다시 연결</button>}</main>;
-  if (!user && view === 'practice' && new URLSearchParams(location.search).get('practice') !== 'login') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a></header><Practice onSample={() => startOpinionLesson(false)}/></main>;
-  if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => setView('chat')}>로그인으로 돌아가기</button></header><Exam onOpinion={() => startOpinionLesson(true)} loggedIn={false}/></main>;
-  if (!user) return <Auth learningLogin={view === 'learning'} practiceLogin={view === 'practice'} opinionStart={opinionStart} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); if (view === 'practice') openView('practice'); else if (view !== 'learning' && !returnLesson && !cid) choose(null); }}/>;
-  return <div className="app-shell"><button className="mobile-nav-button quiet" onClick={() => setNavOpen(!navOpen)} aria-expanded={navOpen} aria-controls="sidebar">{navOpen ? '메뉴 닫기' : '메뉴 열기'}</button><aside id="sidebar" className={`sidebar ${navOpen ? 'open' : ''}`}><a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}><Mark/>talky<span className="brand-period">.</span></a><button className="primary new-conversation" onClick={() => choose(null)}><Icon name="plus" size={18}/>새 대화</button><nav aria-label="학습 메뉴"><button className={view === 'practice' ? 'selected' : ''} aria-current={view === 'practice' ? 'page' : undefined} onClick={() => openView('practice')}><Icon name="book"/>통합 말하기 연습</button><button className={view === 'chat' ? 'selected' : ''} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => openView('chat')}><Icon name="chat"/>영어 회화</button><button className={view === 'exam' ? 'selected' : ''} aria-current={view === 'exam' ? 'page' : undefined} onClick={() => openView('exam')}><Icon name="book"/>스피킹 모의고사</button><button className={view === 'learning' ? 'selected' : ''} aria-current={view === 'learning' ? 'page' : undefined} onClick={() => openView('learning')}><Icon name="book"/>회화 학습</button></nav><section className="history"><h2>내 대화</h2><Notice>{error}</Notice>{!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}<div className="history-list">{list.map(item => <button key={item.id} className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}><Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>{item.ended_at && <span className="sr-only">종료됨</span>}</button>)}</div>{(page > 0 || list.length === 50) && <div className="history-pages"><button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span><button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button></div>}</section><footer className="sidebar-footer"><span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span><button className="icon-button" aria-label="로그아웃" onClick={async () => { try { await api('/auth/logout', { method: 'POST' }); setUser(null); setCid(null); setList([]); openView('chat'); } catch (err) { setError(err.message); } }}><Icon name="logout" size={18}/></button></footer></aside><main className="workspace">{view === 'practice' ? <Practice key={user.id} user={user} onSample={() => startOpinionLesson(false)} onAttempt={id => { openView('learning'); openLearningAttempt(id); }}/> : view === 'chat' ? <Conversation onReturnLesson={returnLesson ? backToLesson : null} cid={cid} onCreated={choose} onRefresh={refresh} onTitleChange={updateListTitle} user={user}/> :
+  if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => openView('chat')}>로그인으로 돌아가기</button></header><Exam/></main>;
+  if (!user) return <Auth learningLogin={view === 'learning'} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); }}/>;
+  return <div className="app-shell"><button className="mobile-nav-button quiet" onClick={() => setNavOpen(!navOpen)} aria-expanded={navOpen} aria-controls="sidebar">{navOpen ? '메뉴 닫기' : '메뉴 열기'}</button><aside id="sidebar" className={`sidebar ${navOpen ? 'open' : ''}`}><a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}><Mark/>talky<span className="brand-period">.</span></a><button className="primary new-conversation" onClick={() => choose(null)}><Icon name="plus" size={18}/>새 대화</button><nav aria-label="학습 메뉴"><button className={view === 'chat' ? 'selected' : ''} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => openView('chat')}><Icon name="chat"/>영어 회화</button><button className={view === 'exam' ? 'selected' : ''} aria-current={view === 'exam' ? 'page' : undefined} onClick={() => openView('exam')}><Icon name="book"/>스피킹 모의고사</button><button className={view === 'learning' ? 'selected' : ''} aria-current={view === 'learning' ? 'page' : undefined} onClick={() => openView('learning')}><Icon name="book"/>회화 학습</button></nav><section className="history"><h2>내 대화</h2><Notice>{error}</Notice>{!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}<div className="history-list">{list.map(item => <button key={item.id} className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}><Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>{item.ended_at && <span className="sr-only">종료됨</span>}</button>)}</div>{(page > 0 || list.length === 50) && <div className="history-pages"><button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span><button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button></div>}</section><footer className="sidebar-footer"><span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span><button className="icon-button" aria-label="로그아웃" onClick={async () => { try { await api('/auth/logout', { method: 'POST' }); setUser(null); setCid(null); setList([]); openView('chat'); } catch (err) { setError(err.message); } }}><Icon name="logout" size={18}/></button></footer></aside><main className="workspace">{view === 'learning' && paymentReturn && <TestPayment key={user.id} userId={user.id}/>}
+    {view === 'chat' ? <Conversation cid={cid} onCreated={choose} onRefresh={refresh} onTitleChange={updateListTitle} user={user}/> :
     view === 'learning' ? (learningCards ? (reviewId && cardId ?
       <Learning attemptId={reviewId} reviewCardId={cardId} onNavigate={() => cardRoute('review', null)}/> :
       <ExpressionCards cardId={cardId} onSelect={id => cardRoute('card', id)} onReview={id => cardRoute('review', id)}
         onBack={() => showLearningCards(false)}/>) :
-      <Learning key={user.id} attemptId={learningAttempt} opinionStart={opinionStart} onExam={fromExam ? () => openView('exam') : null} onTransfer={openTransfer} onNavigate={openLearningAttempt} onCards={() => showLearningCards(true)}/>) : <Exam onOpinion={() => startOpinionLesson(true)} loggedIn/>}</main></div>;
+      <Learning key={user.id} attemptId={learningAttempt} onNavigate={openLearningAttempt} onCards={() => showLearningCards(true)}/>) : <Exam/>}</main></div>;
 }

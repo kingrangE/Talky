@@ -3,7 +3,7 @@ import base64
 from http.client import HTTPSConnection, HTTPException as TransportError
 import json
 from urllib.parse import quote
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictInt
@@ -19,7 +19,6 @@ from app.settings import get_settings
 router = APIRouter(prefix='/api/payments/test')
 AMOUNT = 4900
 ORDER_NAME = '7일 말하기 연습 이용권 (테스트)'
-OPEN = ('pending', 'confirming', 'refunding')
 
 
 def client_key():
@@ -56,29 +55,13 @@ def info(uid: str = Depends(user_id)):
     with session_scope() as session:
         row = session.scalar(select(PilotPayment).where(PilotPayment.user_id == UUID(uid))
                              .order_by(PilotPayment.created_at.desc(), PilotPayment.id.desc()).limit(1))
-        key = client_key()
-        return {'enabled': bool(key), 'clientKey': key, 'amount': AMOUNT, 'orderName': ORDER_NAME,
+        return {'enabled': False, 'clientKey': None, 'amount': AMOUNT, 'orderName': ORDER_NAME,
                 'latest': receipt(row) if row else None}
 
 
 @router.put('/orders/{request_id}')
 def create(request_id: UUID, uid: str = Depends(user_id)):
-    require_keys()
-    # Bind the client retry key to this buyer before using it as the merchant's order ID.
-    oid = uuid5(UUID(uid), 'toss-test:' + str(request_id))
-    with session_scope() as session:
-        lock_account(session, uid)
-        if session.get(PilotPayment, oid):
-            return receipt(owned(session, uid, oid))
-        existing = session.scalar(select(PilotPayment).where(PilotPayment.user_id == UUID(uid),
-                                                             PilotPayment.status.in_(OPEN)).limit(1))
-        if existing:
-            return receipt(existing)
-        ensure_available(session, UUID(uid))
-        order = PilotPayment(id=oid, user_id=UUID(uid), amount=AMOUNT, status='pending')
-        session.add(order)
-        return receipt(order)
-
+    raise HTTPException(503, '새 테스트 주문 접수가 종료됐어요.')
 
 class Approval(BaseModel):
     paymentKey: str = Field(min_length=1, max_length=200)

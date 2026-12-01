@@ -122,8 +122,8 @@ async def submit(aid: UUID, rid: UUID, request: Request, followup: bool = False,
 
 
 @router.put('/attempts/{aid}/turns/{rid}/text')
-def submit_text(aid: UUID, rid: UUID, body: TextAnswer, uid: str = Depends(user_id)):
-    return learning.submit(UUID(uid), aid, rid, body.text)
+def submit_text(aid: UUID, rid: UUID, body: TextAnswer, question: str | None = None, uid: str = Depends(user_id)):
+    return learning.submit(UUID(uid), aid, rid, body.text, question=question)
 
 
 @router.put('/attempts/{aid}/followup/skip')
