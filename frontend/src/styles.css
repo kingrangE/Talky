@@ -322,3 +322,36 @@ th, td { text-align: left; padding: 12px; border: 1px solid #c5afa9; }
 .google-login p { margin: 12px 0; font-size: .875rem; color: var(--muted); }
 .google-login .notice { color: var(--error); }
 .local-choice { width: 100%; margin: 12px 0; }
+
+.recording-wave, .recognition-dots {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 3px;
+  vertical-align: middle;
+  margin-inline-start: .45em;
+  color: currentColor;
+}
+.recording-wave { height: 20px; }
+.recording-wave i {
+  width: 3px;
+  height: 18px;
+  background: currentColor;
+  border-radius: 4px;
+  transform: scaleY(var(--mic-level, .13));
+}
+.recognition-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: recognition-pulse 1.2s ease-in-out infinite;
+}
+.recognition-dots i:nth-child(2) { animation-delay: .16s; }
+.recognition-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes recognition-pulse { 0%, 65%, 100% { opacity: .38; } 30% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .recording-wave i { transform: scaleY(.35); }
+  .recording-wave i:nth-child(even) { transform: scaleY(.65); }
+  .recognition-dots i { animation: none; }
+}

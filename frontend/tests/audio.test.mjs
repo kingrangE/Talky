@@ -36,5 +36,60 @@ test('new playback and microphone capture stop the previous reply', async () => 
   const recording = await startCapture(() => {});
   assert.equal(stops, 2);
   recording.cancel();
-  assert.equal(tracksStopped, 2);
+  assert.equal(tracksStopped, 1);
+});
+
+test('sound levels use the recording stream and release resources on stop, timeout, cancel and error', async () => {
+  let input = 0, requested = 0, trackStops = 0, closed = 0, recorder, frame;
+  const stream = { getTracks: () => [{ stop() { trackStops++; } }] };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: {
+    async getUserMedia() { requested++; return stream; },
+  } } });
+  window.MediaRecorder = globalThis.MediaRecorder = class {
+    static isTypeSupported() { return true; }
+    start() { recorder = this; this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.onstop(); }
+  };
+  globalThis.AudioContext = class {
+    state = 'running';
+    createMediaStreamSource(inputStream) {
+      assert.equal(inputStream, stream);
+      return { connect() {}, disconnect() {} };
+    }
+    createAnalyser() {
+      return { getFloatTimeDomainData(samples) { samples.fill(input); }, disconnect() {} };
+    }
+    close() { closed++; return Promise.resolve(); }
+  };
+  globalThis.requestAnimationFrame = callback => { frame = callback; return 1; };
+  globalThis.cancelAnimationFrame = () => { frame = undefined; };
+  for (const end of ['stop', 'timeout', 'cancel', 'error', 'unsupported']) {
+    input = 0;
+    const capture = await startCapture(null, end === 'timeout' ? .01 : 90);
+    let levels;
+    const onLevels = next => { levels = [...next]; };
+    if (end === 'unsupported') {
+      const Audio = globalThis.AudioContext;
+      globalThis.AudioContext = undefined;
+      capture.observe(onLevels);
+      globalThis.AudioContext = Audio;
+      assert.equal(levels, undefined);
+    } else {
+      capture.observe(onLevels);
+      assert.ok(levels.every(level => level < .14));
+      input = .25;
+      frame();
+      assert.ok(levels.every(level => level === 1));
+    }
+    if (end === 'cancel') capture.cancel();
+    else if (end === 'error') recorder.onerror();
+    else if (end !== 'timeout') capture.stop();
+    if (end === 'error') await assert.rejects(capture.finished, /연결/);
+    else await capture.finished;
+    assert.equal(capture.active, false);
+    assert.equal(frame, undefined);
+  }
+  assert.equal(requested, 5);
+  assert.equal(trackStops, 5);
+  assert.equal(closed, 4);
 });

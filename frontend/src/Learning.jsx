@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import PilotReview from './PilotReview.jsx';
 import { api, json, withDeadline } from './api.js';
 import { playAudio, playbackMessage, recordingMessage, startCapture } from './audio.js';
+import { RecognitionDots, RecordingWave } from './RecordingIndicators.jsx';
 import { SaveExpression } from './ExpressionCards.jsx';
 import './learning.css';
 
@@ -89,6 +90,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState('idle');
   const [clip, setClip] = useState(null);
+  const [sendingAudio, setSendingAudio] = useState(false);
   const [textAnswer, setTextAnswer] = useState('');
   const textRequest = useRef(null);
   const [lastTextId, setLastTextId] = useState(null);
@@ -327,10 +329,12 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     setError('');
     skipPlayback();
     try {
-      const active = await startCapture(finish, data.record_seconds);
+      const active = await startCapture(null, data.record_seconds);
       if (signal.aborted || request !== captureRequest.current) active.cancel();
       else {
         capture.current = active;
+        const settled = () => { if (!signal.aborted && capture.current === active) void finish(); };
+        void active.finished.then(settled, settled);
         setRecording('recording');
       }
     } catch (err) {
@@ -348,6 +352,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
 
   function submit(clip) {
     return run(async signal => {
+      setSendingAudio(true);
       try {
         const params = new URLSearchParams({ review_transcript: 'true' });
         if (clip.followup) params.set('followup', 'true');
@@ -371,6 +376,8 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
         }
         if (err.name === 'TimeoutError') throw new Error('응답이 늦어지고 있어요. 같은 녹음을 다시 보내 접수 상태를 확인해 주세요.');
         throw err;
+      } finally {
+        if (!signal.aborted) setSendingAudio(false);
       }
     });
   }
@@ -420,11 +427,13 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
     : textAllowed && turn?.result?.error_code !== 'speech_not_detected'
       ? '답변을 평가하지 못했어요. 글이나 말로 다시 답해 주세요.'
       : failures[turn?.result?.error_code] || '녹음을 처리하지 못했어요. 다시 녹음해 주세요.';
+  const recognizing = pending.has(turn?.status) && !turn.transcript && turn.id !== lastTextId;
   const feedback = recording === 'requesting' ? '마이크 권한을 확인하고 있어요.'
     : recording === 'recording' ? '녹음 중이에요.' : recording === 'finishing' ? '녹음을 준비하고 있어요.'
-    : clip ? (busy ? '녹음을 보내고 있어요.' : '같은 녹음을 다시 보낼 수 있어요.') : turn?.status === 'failed'
+    : clip ? (sendingAudio ? '녹음을 보내고 있어요.' : '같은 녹음을 다시 보낼 수 있어요.') : turn?.status === 'failed'
       ? failedFeedback
       : pending.has(turn?.status) && turn.transcript ? '답변을 평가하고 있어요.'
+      : recognizing ? messages[turn.status]
       : turn?.result?.guidance || (textAllowed && pending.has(turn?.status) ? '답변을 처리하고 있어요.' : messages[turn?.status]);
   const stage = !opinion && (!attemptId || !data?.stage || data.stage === 1) && data?.stage_completion;
   const offer = data?.next_course;
@@ -490,6 +499,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       onClick={recording === "requesting" ? cancelMicrophoneRequest : recording === "recording" ? finish : begin}>
       {recording === "requesting" ? "마이크 요청 취소" : recording === "recording" ? "녹음 끝내기" : clip ? "다시 녹음" : "말하기"}
     </button>
+    {recording === 'recording' && <RecordingWave capture={capture.current}/>}
   </div>;
   const turnFeedback = <>
     {turn?.status === 'confirm' && <TranscriptConfirmation key={turn.id} transcript={turn.transcript}
@@ -503,7 +513,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
         <summary>추천 표현 보기</summary>
         <p lang="en">{turn.result.suggested_expression}</p>
       </details>}
-    <p role="status">{feedback}</p>
+    <p role="status">{feedback}{(recognizing || sendingAudio) && <RecognitionDots/>}</p>
   </>;
   const course = offer && <article className="learn-card learn-body learn-course">
     <h2>{offer.title}</h2>

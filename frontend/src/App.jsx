@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, json, mergeTurns, pendingTurns } from './api.js';
 import { playAudio, playbackMessage, recordingMessage, startCapture, stopPlayback, unlockAudio } from './audio.js';
+import { RecognitionDots, RecordingWave } from './RecordingIndicators.jsx';
 import { Icon, Mark } from './icons.jsx';
 import GoogleLogin from './GoogleLogin.jsx';
 import { Exam } from './Exam.jsx';
@@ -135,9 +136,12 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
     setConnecting(true); setError('');
     void unlockAudio().catch(() => {});
     try {
-      const next = await startCapture(() => finishRef.current(), 90);
+      const next = await startCapture(null, 90);
       if (!mounted.current) { next.cancel(); return; }
-      capture.current = next; started.current = Date.now(); setSeconds(0); setRecording(true);
+      capture.current = next;
+      const settled = () => { if (mounted.current && capture.current === next) void finishRef.current(); };
+      void next.finished.then(settled, settled);
+      started.current = Date.now(); setSeconds(0); setRecording(true);
     } catch (err) {
       setError(recordingMessage(err));
     } finally { if (mounted.current) setConnecting(false); }
@@ -170,7 +174,7 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
       <button className="send-button" aria-label="메시지 보내기" disabled={disabled || !draft.trim()}><Icon name="send"/></button>
     </form> : <div className="voice-composer">
       {clip ? <><audio controls src={clip.url} onPlay={stopPlayback} aria-label="보낼 녹음 미리 듣기"/><div className="button-row"><button className="quiet" disabled={disabled} onClick={discard}>다시 녹음</button><button className="primary" disabled={disabled} onClick={() => { void unlockAudio().catch(() => {}); onSend(clip.blob, clip.url, () => discard()); }}><Icon name="send" size={17}/>음성 보내기</button></div></>
-      : <><button type="button" className={`record-button ${recording ? 'recording' : ''}`} disabled={disabled || connecting} aria-label={recording ? '녹음 중지' : '녹음 시작'} onClick={recording ? finish : begin}><Icon name={recording ? 'stop' : 'mic'} size={25}/></button><div><strong>{connecting ? '마이크를 준비하고 있어요' : recording ? `녹음 중 · ${seconds}초` : '버튼을 눌러 이야기해 주세요'}</strong><p>{recording ? '한 번 더 누르면 녹음이 끝나요.' : '최대 90초 · 녹음 후 확인하고 보낼 수 있어요.'}</p></div></>}
+      : <><button type="button" className={`record-button ${recording ? 'recording' : ''}`} disabled={disabled || connecting} aria-label={recording ? '녹음 중지' : '녹음 시작'} onClick={recording ? finish : begin}><Icon name={recording ? 'stop' : 'mic'} size={25}/></button><div><strong>{connecting ? '마이크를 준비하고 있어요' : recording ? `녹음 중 · ${seconds}초` : '버튼을 눌러 이야기해 주세요'}</strong>{recording && <RecordingWave capture={capture.current}/>}<p>{recording ? '한 번 더 누르면 녹음이 끝나요.' : '최대 90초 · 녹음 후 확인하고 보낼 수 있어요.'}</p></div></>}
     </div>}
     <p className="composer-note" role="status">{disabled ? '이전 요청을 확인하고 있어요. 입력한 내용은 그대로 보관됩니다.' : mode === 'text' ? 'Enter로 전송 · Shift + Enter로 줄바꿈' : '녹음은 보내기 전까지 기기에만 있어요.'}</p>
   </div>;
@@ -475,8 +479,10 @@ export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user })
         {turn.status === 'unconfirmed' && <button className="text-button" onClick={() => send({ starter_topic: turn.starter_topic }, null, null, turn)}>다시 확인하고 시작하기</button>}
       </article>;
     }
-    return <article className="message user-message" key={turn.id}><span className="message-label">나</span><div className="user-bubble">{turn.input_text || <><Icon name="mic" size={18}/>보낸 음성{!turn.result?.user_text && ['queued', 'processing'].includes(turn.status) && <span className="muted"> · 문장을 인식하고 있어요</span>}</>}</div>
-      <p className="message-status" role="status">{turn.status === 'unconfirmed' ? '접수 여부를 확인하지 못했어요. 같은 요청으로 다시 확인할 수 있습니다.' : turn.status === 'sending' ? '보내는 중…' : turn.status === 'failed' ? turn.error_message || '처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' : '답변을 준비하고 있어요…'}</p>
+    const recognizing = turn.has_input_audio && !turn.input_text && !turn.result?.user_text && queuedOrProcessing(turn);
+    const sendingAudio = turn.has_input_audio && turn.status === 'sending';
+    return <article className="message user-message" key={turn.id}><span className="message-label">나</span><div className="user-bubble">{turn.input_text || <><Icon name="mic" size={18}/>보낸 음성{recognizing && <span className="muted"> · 문장을 인식하고 있어요<RecognitionDots/></span>}</>}</div>
+      <p className="message-status" role="status">{turn.status === 'unconfirmed' ? '접수 여부를 확인하지 못했어요. 같은 요청으로 다시 확인할 수 있습니다.' : turn.status === 'sending' ? '보내는 중…' : turn.status === 'failed' ? turn.error_message || '처리 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' : '답변을 준비하고 있어요…'}{sendingAudio && <RecognitionDots/>}</p>
       {turn.failure && <p className="error-text">{turn.failure}</p>}
       {turn.status === 'unconfirmed' && <button className="text-button" onClick={() => send(turn.blob || turn.input_text, turn.preview, null, turn)}>다시 확인하고 보내기</button>}
     </article>;

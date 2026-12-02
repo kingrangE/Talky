@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, json } from './api.js';
 import { playAudio, recordingMessage, startCapture, unlockAudio } from './audio.js';
+import { RecognitionDots, RecordingWave } from './RecordingIndicators.jsx';
 import { Icon } from './icons.jsx';
 
 function ExamReport({ report, refresh }) {
@@ -31,10 +32,10 @@ function Question({ data, auto, onStarted, refresh }) {
   const q = data.question;
   const response = data.responses.find(r => r.question_number === q.number);
   const submitted = response && ['queued', 'processing', 'completed'].includes(response.status);
-  async function wait(seconds, name, signal) {
+  async function wait(seconds, name, signal, active) {
     setPhase(name);
     const deadline = Date.now() + seconds * 1000;
-    while (!signal.aborted && Date.now() < deadline) {
+    while (!signal.aborted && Date.now() < deadline && (!active || active.active)) {
       setRemaining(Math.ceil((deadline - Date.now()) / 1000));
       await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(1, deadline - Date.now()))));
     }
@@ -55,6 +56,7 @@ function Question({ data, auto, onStarted, refresh }) {
     setPhase('loading'); setError('');
     try {
       await unlockAudio();
+      signal.throwIfAborted();
       const permission = await navigator.mediaDevices.getUserMedia({ audio: true });
       permission.getTracks().forEach(track => track.stop());
       if (signal.aborted) return;
@@ -71,10 +73,11 @@ function Question({ data, auto, onStarted, refresh }) {
         } catch (err) { if (signal.aborted) throw err; setNarrationNote('안내 음성을 재생하지 못해 화면의 영어 문항으로 진행합니다.'); break; }
       }
       await wait(q.preparation_seconds, 'prepare', signal);
-      capture.current = await startCapture(() => {}, q.response_seconds);
-      if (signal.aborted) { capture.current.cancel(); return; }
-      await wait(q.response_seconds, 'record', signal);
-      const blob = await capture.current.stop(); capture.current = null;
+      const active = await startCapture(null, q.response_seconds);
+      if (signal.aborted) { active.cancel(); return; }
+      capture.current = active;
+      await wait(q.response_seconds, 'record', signal, active);
+      const blob = await active.stop(); capture.current = null;
       if (!signal.aborted) await send(blob);
     } catch (err) {
       capture.current?.cancel(); capture.current = null;
@@ -82,11 +85,13 @@ function Question({ data, auto, onStarted, refresh }) {
     }
   }
   useEffect(() => { if (auto && !submitted) void begin(); return () => { control.current?.abort(); capture.current?.cancel(); stopAudio.current?.(); }; }, []);
+  const recording = phase === 'record' && capture.current?.active;
+  const recognizing = phase === 'upload' || (submitted && response.status !== 'completed' && !response.transcript);
   const labels = { ready: '문항을 준비했어요', loading: '마이크를 확인하고 있어요', review: '정보 읽기', prompt: '안내 음성을 듣고 있어요', prepare: '답변 준비', record: '답변 녹음', upload: '녹음을 보내고 있어요', waiting: '다음 문항을 준비하고 있어요', 'upload-error': '접수 확인이 필요해요', 'technical-error': '녹음 장치를 다시 확인해 주세요' };
   return <section className="exam-question"><div className="exam-progress"><span>QUESTION {q.number} / 11</span><span>{data.scoring_profile} 평가</span></div><progress value={q.number - 1} max={11} aria-label="완료한 문항 수"/>
     <h2 lang="en">{q.direction}</h2>{q.information_panel && <div className="information-panel"><h3>{q.information_panel.title}</h3><p>{q.information_panel.subtitle}</p><div className="table-scroll"><table><thead><tr>{q.information_panel.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead><tbody>{q.information_panel.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table></div><p>{q.information_panel.note}</p></div>}
     {data.asset?.source_url && <figure><img src={data.asset.source_url} alt="영어로 묘사할 시험 사진" referrerPolicy="no-referrer"/><figcaption>{data.asset.author} · <a href={data.asset.license_url || data.asset.source_url} target="_blank" rel="noreferrer">{data.asset.license_name}</a></figcaption></figure>}
-    <p className="exam-prompt" lang="en">{q.prompt}</p><div className={`exam-timer ${phase === 'record' ? 'is-recording' : ''}`} role="status"><Icon name={phase === 'record' ? 'mic' : 'book'} size={24}/><span>{submitted ? '응답을 처리하고 있어요' : labels[phase]}</span>{['review', 'prepare', 'record'].includes(phase) && <strong>{remaining}<small>초</small></strong>}</div>
+    <p className="exam-prompt" lang="en">{q.prompt}</p><div className={`exam-timer ${recording ? 'is-recording' : ''}`} role="status"><Icon name={recording ? 'mic' : 'book'} size={24}/><span>{submitted ? '응답을 처리하고 있어요' : labels[phase]}{recognizing && <RecognitionDots/>}</span>{recording && <RecordingWave capture={capture.current}/>}{['review', 'prepare', 'record'].includes(phase) && <strong>{remaining}<small>초</small></strong>}</div>
     {response?.error_message && <p className="notice" role="status">{response.error_message}</p>}{error && <p className="notice" role="alert">{error}</p>}{narrationNote && <p className="muted">{narrationNote}</p>}
     {!submitted && ['ready', 'technical-error'].includes(phase) && <button className="primary" onClick={begin}><Icon name="mic"/>마이크 연결하고 시작</button>}
     {phase === 'upload-error' && upload && <button className="primary" onClick={() => send(upload)}>같은 녹음으로 접수 확인</button>}

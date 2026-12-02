@@ -45,6 +45,48 @@ export async function unlockAudio() {
   });
 }
 
+function measureInput(stream, onLevels) {
+  let monitor, source, analyser, frame;
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    try { source?.disconnect(); } catch {}
+    try { analyser?.disconnect(); } catch {}
+    try { void monitor?.close()?.catch(() => {}); } catch {}
+  };
+  try {
+    const Audio = globalThis.AudioContext || window.webkitAudioContext;
+    monitor = new Audio();
+    source = monitor.createMediaStreamSource(stream);
+    analyser = monitor.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    const levels = new Float32Array(9);
+    function update() {
+      if (stopped) return;
+      try {
+        analyser.getFloatTimeDomainData(samples);
+        for (let bar = 0; bar < levels.length; bar++) {
+          const start = Math.floor(bar * samples.length / levels.length);
+          const end = Math.floor((bar + 1) * samples.length / levels.length);
+          let squares = 0;
+          for (let i = start; i < end; i++) squares += samples[i] ** 2;
+          const amplitude = Math.sqrt(squares / (end - start));
+          levels[bar] = Math.min(1, Math.max(0.13, amplitude * 5));
+        }
+        onLevels(levels);
+        frame = requestAnimationFrame(update);
+      } catch { stop(); }
+    }
+    if (monitor.state === 'running') update();
+    else void monitor.resume().then(update, stop);
+  } catch { stop(); }
+  return stop;
+}
+
 export async function startCapture(onLimit, seconds = 90) {
   stopPlayback();
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
@@ -59,19 +101,48 @@ export async function startCapture(onLimit, seconds = 90) {
     stream.getTracks().forEach(track => track.stop());
     throw error;
   }
+  const tracks = stream.getTracks();
+  let timer, stopMeter;
+  let released = false;
+  const stop = () => {
+    clearTimeout(timer);
+    stopMeter?.();
+    if (recorder.state === 'recording') {
+      try { recorder.stop(); } catch { fail(); }
+    }
+  };
+  const release = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
+    stopMeter?.();
+    tracks.forEach(track => {
+      track.removeEventListener?.('ended', interrupted);
+      track.stop();
+    });
+  };
+  function fail() {
+    reject(new RecordingError('녹음 장치 연결이 끊겼습니다. 다시 녹음해 주세요.'));
+    release();
+  }
+  function interrupted() {
+    fail();
+    stop();
+  }
+  const limit = () => {
+    if (recorder.state === 'recording') { stop(); onLimit?.(); }
+  };
   const chunks = [];
   let size = 0;
   recorder.ondataavailable = event => {
     chunks.push(event.data);
     size += event.data.size;
-    if (size > 5000000 && recorder.state === 'recording') { recorder.stop(); onLimit(); }
+    if (size > 5000000) limit();
   };
   let resolve, reject;
   const recording = new Promise((ok, fail) => { resolve = ok; reject = fail; });
   recording.catch(() => {});
-  let timer;
-  const release = () => { clearTimeout(timer); stream.getTracks().forEach(track => track.stop()); };
-  recorder.onerror = () => { release(); reject(new RecordingError('녹음 장치 연결이 끊겼습니다. 다시 녹음해 주세요.')); };
+  recorder.onerror = fail;
   recorder.onstop = () => {
     release();
     if (size > 5000000) reject(new RecordingError('녹음 파일이 너무 큽니다. 짧게 나누어 말씀해 주세요.'));
@@ -79,10 +150,19 @@ export async function startCapture(onLimit, seconds = 90) {
   };
   try { recorder.start(250); }
   catch (error) { release(); throw error; }
-  timer = setTimeout(() => { if (recorder.state === 'recording') { recorder.stop(); onLimit(); } }, seconds * 1000);
+  tracks.forEach(track => track.addEventListener?.('ended', interrupted));
+  timer = setTimeout(limit, seconds * 1000);
   return {
-    stop: () => { if (recorder.state === 'recording') recorder.stop(); return recording; },
-    cancel: () => { recording.catch(() => {}); if (recorder.state === 'recording') recorder.stop(); release(); },
+    finished: recording,
+    get active() { return !released && recorder.state === 'recording'; },
+    observe(onLevels) {
+      stopMeter?.();
+      if (!this.active) return;
+      stopMeter = measureInput(stream, onLevels);
+      return stopMeter;
+    },
+    stop: () => { stop(); return recording; },
+    cancel: () => { try { stop(); } finally { release(); } },
   };
 }
 
