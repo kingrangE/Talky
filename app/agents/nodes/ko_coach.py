@@ -13,7 +13,7 @@ from app.llm.factory import get_structured_llm
 from app.llm.prompt_registry import builtin_text, invoke_with_prompt
 from app.llm.conversation_style import FRIENDLY_REPLY_STYLE, NATIVE_ENGLISH_STYLE, rewrite_fidelity
 from app.llm.rewrite_protection import prepare_rewrite, repair_notes, restore_rewrite
-from app.runtime import bounded_messages, format_memory
+from app.runtime import bounded_messages
 
 KO_COACH_SUFFIX = builtin_text("talky/ko-coach")
 
@@ -31,8 +31,9 @@ class KoCoachOutput(BaseModel):
 def _build_messages(state: GraphState) -> list:
     suffix = state.get("common_prompt_texts", {}).get("talky/ko-coach", KO_COACH_SUFFIX)
     system = state["system_prompt"] + "\n\n" + suffix
-    system += '\n\nFor english_expression, rewrite the ENTIRE latest user message as natural spoken English, including every English and Korean portion in its original order. Correct grammar and improve phrasing in the existing English as well as translating the Korean. Never omit an English sentence merely because it is already English. Preserve all facts, events, quantities, time relationships, negation, intensity and intent; use history only as context, not extra text to rewrite. Before returning, check that each clause of the latest message is represented. Keep this full rewrite separate from reply, which continues the conversation.'
-    system += format_memory(state.get("retrieved_memory") or [], MEMORY_HEADER)
+    system += ('\n\nRewrite every clause of the latest message as natural spoken English in english_expression. '
+               'Include and polish any English already present. Preserve the order, facts and intent. '
+               'Use history only for context. Continue the conversation separately in reply.')
     system += NATIVE_ENGLISH_STYLE + FRIENDLY_REPLY_STYLE
     system += "\n\nReturn a separate note object even if an older prompt lists only two fields. Its translation must be the natural Korean meaning of the entire english_expression. Its explanations may be empty if there is no useful learning point. Otherwise briefly explain meaningful patterns from the actual English wording in Korean, prioritizing tense, aspect and voice."
     system += rewrite_fidelity(speech=bool(state.get('audio_bytes')))
@@ -55,7 +56,9 @@ def _build_messages(state: GraphState) -> list:
 def ko_coach_node(state: GraphState) -> dict:
     prepared = prepare_rewrite(state)
     llm = get_structured_llm(KoCoachOutput)
-    out: KoCoachOutput = invoke_with_prompt(llm, bounded_messages(_build_messages(prepared.state)), state, "talky/ko-coach")
+    messages = bounded_messages(_build_messages(prepared.state),
+                                memory=state.get("retrieved_memory"), memory_header=MEMORY_HEADER)
+    out: KoCoachOutput = invoke_with_prompt(llm, messages, state, "talky/ko-coach")
     out = restore_rewrite(out, prepared)
     feedback = f"**{out.english_expression}**\n\n{out.note.as_bullets()}"
     if prepared.repairs:

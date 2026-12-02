@@ -6,6 +6,7 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
+from app.errors import UserFacingError
 from app.llm.factory import get_structured_llm
 from app.llm.prompt_registry import invoke_with_prompt
 from app.runtime import bounded_messages
@@ -40,7 +41,7 @@ def prepare_rewrite(state):
             'source':original, 'speech':bool(state.get('audio_bytes'))}, ensure_ascii=False))]),
         state, 'talky/rewrite-source-protection')
     if any(not name.strip() or name not in original for name in plan.names):
-        raise ValueError('protected name is not an original substring')
+        raise UserFacingError('response_invalid')
     terms = sorted(set(plan.names), key=lambda name: (-len(name), name))
     source = original
     repairs = []
@@ -74,7 +75,7 @@ def restore_rewrite(candidate, prepared):
         normalized = normalized.replace(original, marker)
     for marker in prepared.names:
         if normalized.count(marker) != prepared.state['user_text'].count(marker):
-            raise ValueError('rewriter changed or dropped a protected name')
+            raise UserFacingError('response_invalid')
     def restore(value):
         if isinstance(value, str):
             for marker, original in prepared.names.items():
@@ -87,7 +88,7 @@ def restore_rewrite(candidate, prepared):
         return value
     restored = type(candidate).model_validate(restore(candidate.model_dump()))
     if re.search(r'__TALKY_NAME_\d+__', str(restored.model_dump())):
-        raise ValueError('unrestored name marker')
+        raise UserFacingError('response_invalid')
     return restored
 
 

@@ -3,6 +3,7 @@ import copy
 import pytest
 
 from app.agents.nodes import better_expr, ko_coach
+from app.errors import UserFacingError
 from app.llm import rewrite_protection as protection
 
 SOURCE = 'I made LLM program like TOKII. TOKII is English conversation running service. And I studied LLM skills like language, language series or something.'
@@ -36,8 +37,9 @@ def test_literal_names_survive_editor_without_revealing_their_spelling(monkeypat
 
 @pytest.mark.parametrize('text', ['LangGraph', ' ', 'LangSeries'])
 def test_extractor_cannot_invent_canonical_names(monkeypatch, text):
-    with pytest.raises(ValueError, match='original substring'):
+    with pytest.raises(UserFacingError) as caught:
         prepare(monkeypatch, {'user_text': SOURCE}, [text])
+    assert caught.value.code == 'response_invalid'
 
 
 @pytest.mark.parametrize('replacement', ['', 'RAG', '__TALKY_NAME_999__'])
@@ -45,8 +47,9 @@ def test_lost_or_invented_marker_rejects_rewrite(monkeypatch, replacement):
     prepared = prepare(monkeypatch, {'user_text': SOURCE})
     marker = next(iter(prepared.names))
     draft = correction(prepared.state['user_text'].replace(marker, replacement))
-    with pytest.raises(ValueError):
+    with pytest.raises(UserFacingError) as caught:
         protection.restore_rewrite(draft, prepared)
+    assert caught.value.code == 'response_invalid'
 
 
 def test_longest_overlapping_name_restores_exactly(monkeypatch):

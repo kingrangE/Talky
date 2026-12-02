@@ -72,8 +72,8 @@ def bounded_history(history: list[dict]) -> list[dict]:
     return selected
 
 
-def bounded_messages(messages: list) -> list:
-    """Keep instructions and current input intact; remove oldest history first."""
+def bounded_messages(messages: list, *, memory: list[dict] | None = None, memory_header: str = "") -> list:
+    """Reserve instructions and current input, then fit recalled memory and recent history."""
     sizes = [len(str(message.content).encode("utf-8")) + 64 for message in messages]
     selected = {index for index, message in enumerate(messages) if message.type == "system"}
     if messages:
@@ -82,6 +82,13 @@ def bounded_messages(messages: list) -> list:
     remaining = input_budget() - sum(sizes[index] for index in selected)
     if remaining < 0:
         raise ValueError("모델 입력이 너무 깁니다. 내용을 짧게 나눠 주세요.")
+    if memory and messages and messages[0].type == "system":
+        recall = format_memory(memory, memory_header, max_bytes=remaining - 1)
+        if recall:
+            system = messages[0]
+            prefix = recall + "\n"
+            messages = [system.model_copy(update={"content": prefix + system.content}), *messages[1:]]
+            remaining -= len(prefix.encode("utf-8"))
     for index in reversed(range(len(messages))):
         if index in selected:
             continue
@@ -96,8 +103,8 @@ def bounded_messages(messages: list) -> list:
     return result
 
 
-def format_memory(memory: list[dict], header: str) -> str:
-    remaining = 4000 - len(header.encode("utf-8"))
+def format_memory(memory: list[dict], header: str, *, max_bytes: int = 4000) -> str:
+    remaining = min(max_bytes, 4000) - len(header.encode("utf-8"))
     lines = []
     for item in memory[:8]:
         text = (item.get("text") or "").replace("\n", " ").strip()

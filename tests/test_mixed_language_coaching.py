@@ -35,10 +35,10 @@ def test_coach_requests_whole_mixed_message_even_with_older_managed_prompt(monke
         def invoke(self, messages):
             assert messages[-1].content == MIXED_INPUT
             instruction = messages[0].content
-            assert 'rewrite the ENTIRE latest user message' in instruction
-            assert 'Correct grammar and improve phrasing in the existing English' in instruction
-            assert 'Never omit an English sentence merely because it is already English.' in instruction
-            assert 'check that each clause of the latest message is represented' in instruction
+            assert 'Rewrite every clause of the latest message as natural spoken English' in instruction
+            assert 'Include and polish any English already present' in instruction
+            assert 'Preserve the order, facts and intent' in instruction
+            assert 'Continue the conversation separately in reply' in instruction
             return ko_coach.KoCoachOutput(reply='What do you like about Fukuoka?', english_expression=expression, note={'translation': '헤어진 뒤 후쿠오카에 두 번쯤 다시 갔어요. 지금은 좋은 추억으로 간직하고 후쿠오카 자체를 좋아해요.', 'explanations': []})
 
     monkeypatch.setattr(ko_coach, 'get_structured_llm', lambda _: Coach())

@@ -11,6 +11,7 @@ from app.db.job_notifications import notify_jobs
 from app.db.models import ConversationTurn, PendingAudioDeletion, Message
 from app.db.postgres import session_scope
 from app.db.repo import _owned_conversation, _to_uuid, load_messages
+from app.errors import UserFacingError
 from app.mock_exam.privacy import audio_store
 from app.settings import get_settings
 
@@ -46,7 +47,7 @@ def submit_turn(*, request_id, conversation_id, user_id, user_text=None, audio_b
         if starter_topic not in TOPICS:
             raise ValueError('Unknown conversation topic')
     if user_text and len(user_text)>cfg.MAX_USER_TEXT_CHARS:
-        raise ValueError('입력 문장이 너무 깁니다.')
+        raise UserFacingError('text_too_long')
     with session_scope() as session:
         _owned_conversation(session,cid,uid)
     if audio_bytes:

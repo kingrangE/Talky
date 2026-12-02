@@ -36,7 +36,7 @@ ALIASES = {
     'APIConnectionError': 'connection_failed', 'ConnectError': 'connection_failed',
     'AuthenticationError': 'service_authentication', 'PermissionDeniedError': 'service_authentication',
     'InternalServerError': 'service_unavailable', 'ValidationError': 'response_invalid',
-    'OutputParserException': 'response_invalid', 'ValueError': 'invalid_input',
+    'OutputParserException': 'response_invalid',
     'OperationalError': 'storage_failed', 'InterfaceError': 'storage_failed',
     'FileNotFoundError': 'resource_unavailable', 'stt_empty_with_signal': 'speech_not_detected',
     'ModelBusy': 'resource_busy', 'PermissionError': 'service_configuration',
@@ -55,6 +55,16 @@ INPUT_MESSAGES = {
     '문항 번호가 올바르지 않습니다.', '보고서가 완성된 후 제출해 주세요.',
     '다른 시험이 진행 중입니다. 잠시 후 다시 요청하세요.', '평가를 다시 요청할 수 없습니다.',
     '대화가 시작된 후에는 주제로 다시 시작할 수 없습니다.',
+}
+
+
+# Existing request rejections whose literal messages are internal.
+_INPUT_REJECTIONS = {
+    'Conversation does not belong to user', '요청을 찾을 수 없습니다.',
+    '텍스트나 음성 중 하나를 보내주세요.', 'Unknown conversation topic',
+    '연결할 수 없는 기존 사용자입니다.', '대화 응답을 처리 중입니다. 완료 후 종료해 주세요.',
+    'mock exam session is not active', 'question is not the active checkpoint',
+    'response already submitted',
 }
 
 
@@ -98,14 +108,13 @@ def error_code(error):
         return 'response_empty'
     if str(error) in {'NVIDIA_API_KEY is required for LLM_PROVIDER=nvidia', 'OPENAI_API_KEY is required for LLM_PROVIDER=openai'}:
         return 'service_configuration'
+    if isinstance(error, ValueError) and (str(error) in INPUT_MESSAGES or str(error) in _INPUT_REJECTIONS):
+        return 'invalid_input'
     if error.__cause__ is not None:
         code = error_code(error.__cause__)
         if code != 'unexpected_error':
             return code
-    code = ALIASES.get(type(error).__name__)
-    if code:
-        return code
-    return 'invalid_input' if isinstance(error, ValueError) else 'unexpected_error'
+    return ALIASES.get(type(error).__name__, 'unexpected_error')
 
 
 def failure_message(error):

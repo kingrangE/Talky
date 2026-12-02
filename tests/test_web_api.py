@@ -121,6 +121,85 @@ def test_empty_voice_and_provider_failure_have_safe_explanations(web, monkeypatc
     assert 'SECRET' not in response.text and '/private' not in response.text
 
 
+def test_api_does_not_blame_input_for_internal_value_error(web, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise ValueError('SECRET internal failure')
+
+    monkeypatch.setattr(api.auth, 'authenticate', broken)
+    response = web.post('/api/auth/login', json={'login_name': 'learner', 'password': 'valid-password'})
+    assert response.status_code == 503
+    assert response.json()['error_code'] == 'unexpected_error'
+    assert 'SECRET' not in response.text
+
+
+@pytest.mark.parametrize('fault,expected', [
+    ('rewrite', 'response_invalid'),
+    ('storage', 'unexpected_error'),
+])
+def test_post_transcription_failure_preserves_transcript_without_blaming_input(pg_db, web, monkeypatch, fault, expected):
+    from app.agents import conversation_graph
+    from app.agents.nodes import ko_coach, persist, stt
+    from app.audio import neural2
+    from app.context_budget import input_budget
+    from app.llm import rewrite_protection
+    from app.mock_exam import worker
+
+    source = '오늘 올릴 인스타 게싯글을 다 만들고 조금 쉬는 중이에요. 면접을 잘 봐서 기분이 좋아요.'
+    creds = {'login_name': 'voice_failure', 'password': 'test-password-only'}
+    assert web.post('/api/auth/register', json=creds).status_code == 201
+    assert web.post('/api/auth/login', json=creds).status_code == 200
+    cid = web.post('/api/conversations').json()['id']
+    rid = str(uuid.uuid4())
+    audio = neural2.encode((b'\x80\x30' * 40 + b'\x80\xcf' * 40) * 300)
+    assert web.put(f'/api/conversations/{cid}/turns/{rid}/voice', content=audio).json()['status'] == 'queued'
+    monkeypatch.setattr(stt, 'transcribe_conversation', lambda _: (source, 'ko'))
+    conversation_graph.build_conversation_graph.cache_clear()
+    monkeypatch.setattr(conversation_graph, 'memory_recall_node',
+                        lambda _: {'retrieved_memory': [{'text': '예전 대화입니다. ' * 400}]})
+    monkeypatch.setattr(rewrite_protection, 'get_structured_llm', lambda *_a, **_kw: object())
+    monkeypatch.setattr(rewrite_protection, 'invoke_with_prompt', lambda *_: rewrite_protection.SourceProtection(
+        names=['인스타'], speech_repairs=[]))
+    monkeypatch.setattr(ko_coach, 'get_structured_llm', lambda *_: object())
+
+    def coach(_llm, messages, *_):
+        receipt = web.get(f'/api/turns/{rid}').json()
+        assert receipt['status'] == 'processing'
+        assert receipt['input_text'] == source
+        assert messages[-1].content == source.replace('인스타', '__TALKY_NAME_0__')
+        system = messages[0].content
+        assert system.index('예전 대화입니다.') < system.index('Rewrite every clause')
+        assert sum(len(message.content.encode()) + 64 for message in messages) <= input_budget()
+        rewrite = 'I finished my post and took a break.'
+        if fault == 'storage':
+            rewrite = 'I finished my __TALKY_NAME_0__ post and took a break. The interview went well, so I feel good.'
+        return ko_coach.KoCoachOutput(
+            reply='How did you prepare for the interview?',
+            english_expression=rewrite,
+            note={'translation': '게시글을 마치고 잠깐 쉬었어요. 면접이 잘돼 기분이 좋아요.', 'explanations': []},
+        )
+
+    monkeypatch.setattr(ko_coach, 'invoke_with_prompt', coach)
+    if fault == 'storage':
+        def broken(*_a, **_kw):
+            raise ValueError('SECRET internal storage failure')
+        monkeypatch.setattr(persist, 'save_turn', broken)
+
+    job = conversation.claim_turn()
+    try:
+        with pytest.raises(ValueError) as caught:
+            worker._process_job(job)
+    finally:
+        conversation_graph.build_conversation_graph.cache_clear()
+    conversation.fail_turn(job, caught.value)
+    failed = web.get(f'/api/turns/{rid}').json()
+    assert failed['input_text'] == source
+    assert failed['status'] == 'failed'
+    assert failed['error_code'] == expected, repr(caught.value)
+    assert 'SECRET' not in failed['error_message']
+    assert '녹음을 확인' not in failed['error_message']
+    assert web.get(f'/api/conversations/{cid}').json()['messages'] == []
+
+
 def test_voice_receipt_exposes_body_and_accept_timings(web, monkeypatch):
     uid, cid, rid = (str(uuid.uuid4()) for _ in range(3))
     api.app.dependency_overrides[api.user_id] = lambda: uid

@@ -64,7 +64,11 @@ async def boundary(request: Request, call_next):
 
 @app.exception_handler(ValueError)
 async def invalid(_request, exc):
-    return JSONResponse({'detail': input_message(exc), 'error_code': error_code(exc)}, status_code=400)
+    code = error_code(exc)
+    if code in {'invalid_input', 'audio_empty', 'audio_unreadable', 'audio_too_large',
+                'audio_too_long', 'speech_not_detected', 'text_too_long'}:
+        return JSONResponse({'detail': input_message(exc), 'error_code': code}, status_code=400)
+    return await unavailable(_request, exc)
 
 
 @app.exception_handler(PermissionError)
