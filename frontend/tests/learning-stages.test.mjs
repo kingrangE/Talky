@@ -138,3 +138,90 @@ test('the last stage result shows the completed actions and the home path', asyn
   assert.ok(button('학습 홈'));
   assert.doesNotMatch(document.body.textContent, /다음 6단계/);
 });
+
+test('graduation keeps navigation active, refreshes to the prepared level and loads an owned report on demand', async () => {
+  let ready = false;
+  let starts;
+  let reportReads = 0;
+  const previous = stages.map(item => ({ ...item, completed: true, result_id: 'stage-' + item.stage }));
+  const newer = stages.map(item => ({ ...item, lesson_id: 'generated-' + item.stage, title: '새 수업 ' + item.stage }));
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/learning') return response(ready
+      ? { level: 2, stages: newer, route: [], reports: [{ level: 1 }], preparation: null }
+      : { ...home, level: 1, stages: previous, reports: [], preparation: { level: 2, status: 'queued' } });
+    if (url === '/api/learning/reports/1') {
+      reportReads++;
+      return response({ level: 1, learned: [{ text: '대안을 물어봤어요.' }], utterances: [{ stage: 3, quote: 'Is there another train?' }] });
+    }
+    if (url.startsWith('/api/learning/starts/')) {
+      starts = JSON.parse(options.body);
+      return response({ id: 'generated' });
+    }
+    assert.equal(url, '/api/learning/attempts/generated');
+    return response(detail(1, { level: 2, lesson_id: 'generated-1', stages: newer }));
+  };
+  await render();
+  assert.match(document.querySelector('[role=status]').textContent, /Level 2 구성을 진행하고 있어요/);
+  assert.equal(button('내 표현 카드').disabled, false);
+  assert.ok(document.querySelector('.learn-level-finish.is-new'));
+  await React.act(async () => root.render(null));
+  await render();
+  assert.equal(document.querySelector('.learn-level-finish.is-new'), null);
+  ready = true;
+  await React.act(async () => { window.dispatchEvent(new window.Event('focus')); });
+  assert.match(document.querySelector('h1').textContent, /Level 2/);
+  assert.equal(document.querySelector('.learn-lessons'), null);
+  assert.equal(reportReads, 0);
+  const summary = document.querySelector('summary');
+  for (const expected of [true, false, true]) {
+    await React.act(async () => { summary.click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.equal(summary.parentElement.open, expected);
+  }
+  assert.equal(reportReads, 1);
+  assert.match(document.body.textContent, /Is there another train/);
+  await click('수업 시작');
+  assert.deepEqual(starts, { lesson: 'generated-1', level: 2 });
+  assert.ok(document.querySelector('textarea'));
+});
+
+test('failed preparation retries the same level and retains its card navigation', async () => {
+  let retried = false;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/levels/3/retry')) {
+      assert.equal(options.method, 'POST');
+      retried = true;
+      return response({});
+    }
+    assert.equal(url, '/api/learning');
+    return response({ level: 2, stages: [], reports: [], preparation: { level: 3, status: retried ? 'processing' : 'failed' } });
+  };
+  await render();
+  await click('다시 구성하기');
+  assert.match(document.querySelector('[role=status]').textContent, /Level 3/);
+  assert.ok(button('내 표현 카드'));
+});
+
+test('generated expressions can be saved on the next question and reopened on the result', async () => {
+  const sources = [{ kind: 'feedback', id: 'turn-1', expression: 'Could we try …?', saved_id: null },
+    { kind: 'feedback', id: 'turn-2', expression: 'I suggest …', saved_id: null }];
+  let done = false;
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/learning/cards') {
+      assert.deepEqual(JSON.parse(options.body), { attempt_id: 'generated', source_id: 'turn-1', kind: 'feedback' });
+      sources[0].saved_id = 'saved';
+      return response({ id: 'saved' });
+    }
+    assert.equal(url, '/api/learning/attempts/generated');
+    return response(detail(2, { id: 'generated', level: 2, completed: done, card_sources: done ? sources : sources.slice(0, 1) }));
+  };
+  await render('generated');
+  assert.match(document.querySelector('[aria-label="연습한 표현"]').textContent, /Could we try/);
+  await click('표현 카드로 저장');
+  assert.ok(button('저장됨').disabled);
+  done = true;
+  await React.act(async () => root.render(null));
+  await render('generated');
+  const expressions = document.querySelector('[aria-label="연습한 표현"]');
+  assert.equal(expressions.querySelectorAll('button').length, 2);
+  assert.equal(expressions.querySelectorAll('button:disabled').length, 1);
+});

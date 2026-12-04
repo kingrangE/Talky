@@ -76,6 +76,57 @@ function TranscriptConfirmation({ transcript, busy, onConfirm }) {
   </div>;
 }
 
+function LevelFinish({ level, completionId }) {
+  const [animate, setAnimate] = useState(false);
+  useEffect(() => {
+    if (!completionId) return;
+    const key = `talky:level-finish:${completionId}`;
+    try {
+      if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem(key, '1');
+      setAnimate(true);
+    } catch { /* The completion message also works with storage disabled. */ }
+  }, [completionId]);
+  return <p className={`learn-level-finish${animate ? ' is-new' : ''}`}>
+    <span className="learn-level-star" aria-hidden="true">★</span>Level {level}의 5단계를 모두 마쳤어요!
+  </p>;
+}
+
+const reportSections = [
+  ['learned', '배운 내용'], ['utterances', '내가 말한 문장'], ['recommendations', '다음 연습'],
+  ['weak_points', '더 연습할 점'], ['vocabulary', '어휘'], ['grammar', '문법'],
+];
+
+function LevelReport({ level }) {
+  const [open, setOpen] = useState(false);
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open || report) return;
+    const controller = new AbortController();
+    setError('');
+    learningApi(controller.signal, `/learning/reports/${level}`).then(value => {
+      if (!controller.signal.aborted) setReport(value);
+    }, err => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [open, report, retry, level]);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Level {level} 리포트</summary>
+    {open && (report ? <>
+      {reportSections.map(([key, label]) => report[key]?.length > 0 && <section key={key}>
+        <h3>{label}</h3>
+        <ul>{report[key].map((item, index) => <li key={index}>
+          {key === 'utterances' ? <>{item.stage}단계 · <q lang="en">{item.quote}</q></> : item.text}
+          {item.situation && <p>{item.situation}</p>}
+          {item.example && <p lang="en">{item.example}</p>}
+        </li>)}</ul>
+      </section>)}
+      {!reportSections.some(([key]) => report[key]?.length) && <p>보관된 발화 기록이 없어요.</p>}
+    </> : error ? <><p role="alert">{error}</p><button className="learn-secondary" onClick={() => setRetry(value => value + 1)}>리포트 다시 불러오기</button></> : <p role="status">리포트를 불러오고 있어요.</p>)}
+  </details>;
+}
+
 export default function Learning(props) {
   return <LearningScreen key={props.attemptId || 'home'} {...props}/>;
 }
@@ -96,8 +147,9 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   const [lastTextId, setLastTextId] = useState(null);
   const draftKey = `talky:opinion-answer:${attemptId}`;
   const actionPending = useRef(false);
+  const finishedHere = useRef(false);
   const opinion = data?.lesson_id === 'opinion-reason';
-  const textAllowed = opinion || (!reviewCardId && data?.question_id && data.stage >= 2);
+  const textAllowed = opinion || (!reviewCardId && data?.question_id && (data.stage >= 2 || data.level > 1));
   const heading = useRef(null);
   const scope = useRef(null);
   const capture = useRef(null);
@@ -136,7 +188,10 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       textRequest.current = null;
       sessionStorage.removeItem(draftKey);
     }
-    if (attempt.completed) sessionStorage.removeItem(draftKey);
+    if (attempt.completed) {
+      if (data && !data.completed) finishedHere.current = true;
+      sessionStorage.removeItem(draftKey);
+    }
     setPollError('');
     setData(attempt);
     setTurn(attempt.completed ? attempt.followup?.turn : attempt.turn);
@@ -164,7 +219,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
         setError('이 활동을 열 수 없어요.');
       } else if (attemptId) {
         update(value);
-        if (value.lesson_id === 'opinion-reason' || value.question_id && value.stage >= 2) {
+        if (value.lesson_id === 'opinion-reason' || value.question_id && (value.stage >= 2 || value.level > 1)) {
           const saved = JSON.parse(sessionStorage.getItem(draftKey));
           if (saved && saved.question === (value.question_id ?? undefined) && !value.completed && (!value.turn || value.turn.id === saved.id)) {
             setLastTextId(saved.id);
@@ -235,10 +290,11 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   }
 
   function start(lesson, variant) {
-    if (startKey.current?.lesson !== lesson) startKey.current = { lesson, id: crypto.randomUUID() };
+    const level = data?.level;
+    if (startKey.current?.lesson !== lesson || startKey.current?.level !== level) startKey.current = { lesson, level, id: crypto.randomUUID() };
     const { id } = startKey.current;
     return run(async signal => {
-      const next = await learningApi(signal, `/learning/starts/${id}`, json('PUT', { lesson, variant }));
+      const next = await learningApi(signal, `/learning/starts/${id}`, json('PUT', { lesson, variant, level }));
       if (signal.aborted) return;
       if (lesson === 'opinion-reason' && next.lesson_id !== lesson) throw new Error(catalogUnavailable);
       if (variant && !variants[next.variant]) throw new Error(catalogUnavailable);
@@ -437,25 +493,66 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       : turn?.result?.guidance || (textAllowed && pending.has(turn?.status) ? '답변을 처리하고 있어요.' : messages[turn?.status]);
   const stage = !opinion && (!attemptId || !data?.stage || data.stage === 1) && data?.stage_completion;
   const offer = data?.next_course;
+  const level = data?.level ?? 1;
+  const levelHome = attemptId ? journey : data;
+  const preparation = levelHome?.preparation;
+  const preparing = preparation?.status === 'queued' || preparation?.status === 'processing';
+  const finalResult = screen === 'result' && data.stage === 5 && !review;
+  const [refreshError, setRefreshError] = useState('');
   useEffect(() => {
-    if (!attemptId || review || !data?.stage || data.stages) return;
+    if (!attemptId || review || !data?.stage || (data.stages && !finalResult)) return;
     const controller = new AbortController();
     learningApi(controller.signal, '/learning').then(value => {
-      if (!controller.signal.aborted) setJourney(value.stages);
-    }, () => { if (!controller.signal.aborted) setJourney(null); });
+      if (!controller.signal.aborted) { setJourney(value); setRefreshError(''); }
+    }, err => { if (!controller.signal.aborted) setRefreshError(err.message); });
     return () => controller.abort();
-  }, [attemptId, review, data?.stage, data?.stages, data?.completed, data?.followup?.state]);
+  }, [attemptId, review, data?.stage, data?.stages, data?.completed, data?.followup?.state, finalResult]);
 
-  const stages = data?.stages ?? journey;
-  const currentStage = stages?.find(item => item.available && !item.completed);
+  useEffect(() => {
+    if (!preparing) return;
+    const controller = new AbortController();
+    let timer;
+    let reading = false;
+    async function refresh() {
+      if (reading || controller.signal.aborted) return;
+      clearTimeout(timer);
+      reading = true;
+      try {
+        const value = await learningApi(controller.signal, '/learning');
+        if (!controller.signal.aborted) {
+          (attemptId ? setJourney : setData)(value);
+          setRefreshError('');
+        }
+      } catch (err) { if (!controller.signal.aborted) setRefreshError(err.message); }
+      finally {
+        reading = false;
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 3000);
+      }
+    }
+    timer = setTimeout(refresh, 3000);
+    window.addEventListener('focus', refresh);
+    return () => { controller.abort(); clearTimeout(timer); window.removeEventListener('focus', refresh); };
+  }, [preparing, preparation?.level, attemptId]);
+
+  const routeStages = data?.stages ?? journey?.stages;
+  const routeLevel = data?.stages ? level : journey?.level ?? level;
+  const stages = routeLevel === level ? routeStages : null;
+  const graduation = levelHome?.preparation?.level === level + 1 || levelHome?.reports?.some(report => report.level === level);
+  const showFinish = graduation && (finalResult || !attemptId);
+  const completionId = levelHome?.level === level
+    ? levelHome.stages?.find(item => item.stage === 5)?.result_id
+    : finalResult && finishedHere.current ? data.id : null;
+  const reports = levelHome?.reports;
+  const currentStage = routeStages?.find(item => item.available && !item.completed);
+  const generated = level > 1;
   const first = stages?.find(item => item.stage === 1);
   const current = first?.active_id ? first : data?.route?.find(lesson => lesson.lesson_id === data.next_lesson);
   const next = data?.next_stage?.available ? data.next_stage : null;
   const stageOneLabel = first ? (first.completed ? '1단계 완료' : '1단계 확인 완료')
     : followupOpen ? '1단계 확인 완료' : '1단계 완료';
-  const canRetry = !data?.stage || data.stage === 1 || stages?.some(item => item.stage === data.stage && item.available);
+  const canRetry = !data?.stage || (!generated && data.stage === 1) || stages?.some(item => item.stage === data.stage && item.available);
   const isCheck = data?.lesson_id === "dessert-check";
-  const feedbackCard = data?.card_sources?.find(source => source.kind === 'feedback');
+  const feedbackCard = data?.card_sources?.find(source => source.kind === 'feedback' && !source.expression);
   function syncCardSources() {
     const { signal } = scope.current;
     const read = ++cardRead.current;
@@ -482,7 +579,15 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       {source && <SaveExpression key={source.id} attemptId={attemptId} source={source} onSaved={syncCardSources}/>}
     </div>;
   });
-  const title = screen === "result" ? data.success : screen === "lesson" ? data?.title || "수업" : "회화 학습";
+  const practiced = data?.card_sources?.filter(source => source.kind === 'feedback' && source.expression);
+  const practicedExpressions = practiced?.length > 0 && <section className="learn-followup" aria-label="연습한 표현">
+    <h2>연습한 표현</h2>
+    {practiced.map(source => <div className="learn-hint" key={source.id}>
+      <p lang="en">{source.expression}</p>
+      <SaveExpression attemptId={attemptId} source={source} onSaved={syncCardSources}/>
+    </div>)}
+  </section>;
+  const title = screen === "result" ? data.success : screen === "lesson" ? data?.title || "수업" : generated ? `Level ${level} 회화 학습` : "회화 학습";
   const sceneDialogue = (line, label) => <>
     <h2 className="learn-bubble" lang="en">{line}</h2>
     <button className="learn-secondary" disabled={playing || recording !== "idle"} onClick={play}>
@@ -541,8 +646,21 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
         {!review && <button className="learn-secondary" onClick={onCards}>내 표현 카드</button>}
       </nav>
       <h1 className="learn-title" ref={heading} tabIndex={-1}>{title}</h1>
+      {showFinish && <LevelFinish key={level} level={level} completionId={completionId}/>}
+      {preparation && (screen === 'home' || (finalResult && preparation.level === level + 1)) && <div className="learn-card learn-body learn-course">
+        {preparing ? <p role="status">Level {preparation.level} 구성을 진행하고 있어요 <RecognitionDots/></p> : <>
+          <p>Level {preparation.level}을 구성하지 못했어요.</p>
+          <button className="learn-secondary" disabled={busy} onClick={() => run(async signal => {
+            await learningApi(signal, `/learning/levels/${preparation.level}/retry`, { method: 'POST' });
+            const value = await learningApi(signal, '/learning');
+            if (!signal.aborted) (attemptId ? setJourney : setData)(value);
+          })}>다시 구성하기</button>
+        </>}
+      </div>}
+      {refreshError && <p role="alert" className="learn-error">{refreshError}</p>}
+      {finalResult && levelHome?.level > level && <button className="learn-action" onClick={() => onNavigate(null)}>Level {levelHome.level} 학습으로 이동</button>}
       {screen === "home" && data && <>
-        {(!stages || currentStage?.stage === 1) && current && <article className="learn-card">
+        {!generated && (!stages || currentStage?.stage === 1) && current && <article className="learn-card">
           <Scene label={current.scene} id={current.lesson_id}/>
           <div className="learn-body">
             <h2>{current.title}</h2>
@@ -554,7 +672,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
             </div>
           </div>
         </article>}
-        {currentStage?.stage > 1 && !(currentStage.stage === 2 && offer) && <article className="learn-card">
+        {currentStage && (generated || currentStage.stage > 1) && !(currentStage.stage === 2 && offer) && <article className="learn-card">
           <Scene label={currentStage.scene || currentStage.title} id={currentStage.lesson_id}/>
           <div className="learn-body">
             <h2>{currentStage.title}</h2>
@@ -567,7 +685,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
             </div>
           </div>
         </article>}
-        {stages?.length === 5 && stages.every(item => item.completed) && <p className="learn-done">5단계까지 모두 완료했어요.</p>}
+        {!showFinish && stages?.length === 5 && stages.every(item => item.completed) && <p className="learn-done">5단계까지 모두 완료했어요.</p>}
         {stage && <article className="learn-card learn-body">
           <h2>{stageOneLabel}</h2>
           <p className="learn-done">{completionLabels[stage.result]}</p>
@@ -576,7 +694,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
           </button>
         </article>}
         {(!stages || currentStage?.stage === 2) && course}
-        <section className="learn-card learn-body learn-lessons" aria-label="1단계 장면">
+        {!generated && <section className="learn-card learn-body learn-lessons" aria-label="1단계 장면">
           <h2>1단계 장면</h2>
           <ol>{data.route?.map(lesson => <li key={lesson.lesson_id}>
             <strong>{lesson.title}</strong>
@@ -589,15 +707,15 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
             </div>}
             <small>{lesson.completed ? "완료" : lesson.available ? "연습 가능" : "앞 수업 완료 후 열려요"}</small>
           </li>)}</ol>
-        </section>
+        </section>}
       </>}
       {screen === "lesson" && data && <>
-        <p className="learn-intro">{data.stage && `${data.stage}단계 · `}{data.goal}</p>
+        <p className="learn-intro">{generated && `Level ${level} · `}{data.stage && `${data.stage}단계 · `}{data.goal}</p>
         {data.variant && <p className="learn-intro">난이도 {variants[data.variant]}</p>}
         <article className="learn-card">
           <Scene label={data.role} id={data.lesson_id} lesson/>
           <div className="learn-body">
-            {sceneDialogue(data.line, opinion ? "상대방 질문 듣기" : data.lesson_id === "directions" ? "지나가는 사람 대사 듣기" : data.stage >= 3 ? "상대방 대사 듣기" : "점원 대사 듣기")}
+            {sceneDialogue(data.line, opinion ? "상대방 질문 듣기" : data.lesson_id === "directions" ? "지나가는 사람 대사 듣기" : (generated || data.stage >= 3) ? "상대방 대사 듣기" : "점원 대사 듣기")}
             {recorder}
             {textAllowed && <form className="learn-actions" onSubmit={submitText}>
               <label htmlFor="opinion-answer">글로 답하기</label>
@@ -609,11 +727,12 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
                 disabled={locked} onClick={showHint}>{data.hint_labels[data.hints.length]} 힌트 열기</button>}
             {data.completed_actions?.length > 0 && <p>완료 · {data.completed_actions.join(', ')}</p>}
             {turnFeedback}
+            {practicedExpressions}
           </div>
         </article>
       </>}
       {screen === "result" && <article className="learn-card learn-body">
-        <span className="learn-medal" aria-hidden="true">★</span>
+        <span className={finalResult ? "learn-medal learn-final-medal" : "learn-medal"} aria-hidden="true">★</span>
         {data.stage > 1 && <p className="learn-done">{data.stage}단계 완료</p>}
         {stage && <p className="learn-done">{stageOneLabel} · {completionLabels[stage.result]}</p>}
         {(!isCheck || stage?.attempt_id !== data.id) && <p>{stage ? '이번 장면 · ' : ''}{completionLabels[data.completion]}</p>}
@@ -623,6 +742,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
           <p lang="en">{data.turn.result.suggested_expression}</p>
           {feedbackCard && <SaveExpression key={feedbackCard.id} attemptId={attemptId} source={feedbackCard} onSaved={syncCardSources}/>}
         </div>}
+        {practicedExpressions}
         {data.pilot && <PilotReview answers={data.review_answers}/>}
         {displayedHints(!review)}
         {data.followup && <section className="learn-followup" aria-labelledby="learn-followup-title">
@@ -646,20 +766,24 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
         </div>
       </article>}
       {screen === 'result' && (next?.stage === 2 || !data.stage) && course}
+      {(screen === 'home' || finalResult) && reports?.length > 0 && <section className="learn-card learn-body learn-course learn-level-reports">
+        <h2>레벨별 학습 리포트</h2>
+        {reports.map(report => <LevelReport key={report.level} level={report.level}/>)}
+      </section>}
       {!data && !error && <p role="status">수업을 불러오고 있어요…</p>}
       {(error || pollError) && <p className="learn-error" role="alert">{error || pollError}</p>}
       {!data && error && <button className="learn-secondary" onClick={() => window.location.reload()}>다시 불러오기</button>}
     </div>
     {!review && !opinion && data && <aside className="learn-card learn-route" aria-labelledby="learning-route">
-      <h2 id="learning-route">학습 여정</h2>
-      {stages ? <ol>{stages.map(item => <li key={item.stage} aria-current={item.stage === currentStage?.stage ? 'step' : undefined}>
+      <h2 id="learning-route">{data.level && `Level ${routeLevel} · `}학습 여정</h2>
+      {routeStages ? <ol>{routeStages.map(item => <li key={item.stage} aria-current={item.stage === currentStage?.stage ? 'step' : undefined}>
         <span>{item.stage}<span className="sr-only">단계</span></span>
         <div>
-          <strong>{steps[item.stage - 1]}</strong>
+          <strong>{routeLevel > 1 ? item.title : steps[item.stage - 1]}</strong>
           <small>{item.completed && '완료'}{item.completed && !item.available && ' · '}
-            {item.available ? !item.completed && '현재 단계' : item.stage === 2
+            {item.available ? !item.completed && '현재 단계' : item.stage === 2 && routeLevel === 1
               ? '1단계 확인과 선택 연습을 마치면 열려요' : `${item.stage - 1}단계 완료 후 열려요`}</small>
-          {screen === 'home' && item.stage > 1 && item.stage !== currentStage?.stage && <>
+          {screen === 'home' && (generated || item.stage > 1) && item.stage !== currentStage?.stage && <>
             {item.active_id && <button className="learn-secondary" onClick={() => onNavigate(item.active_id)}>기존 수업 이어하기</button>}
             {item.result_id && <button className="learn-secondary" onClick={() => onNavigate(item.result_id)}>수업 결과 보기</button>}
           </>}
@@ -675,8 +799,9 @@ const sceneIcons = {
 };
 
 function Scene({ label, lesson, id }) {
+  const icon = sceneIcons[id] || (id?.startsWith('level-') ? '💬' : null);
   return <div className={`learn-scene${lesson ? " learn-scene-short" : ""}`} data-lesson={id}>
-    {sceneIcons[id] && <div className="learn-scene-icon" aria-hidden="true">{sceneIcons[id]}</div>}
+    {icon && <div className="learn-scene-icon" aria-hidden="true">{icon}</div>}
     <span>{label}</span>
   </div>;
 }

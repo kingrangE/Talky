@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.models import LearningAttempt, LearningCard, LearningCardSave, LearningTurn
 from app.db.postgres import session_scope
 from app.learning_lesson import CHECK, LESSONS
-from app.learning_review import variant
+from app.learning_review import review_definition
 
 CARD_LOCK = 74201983
 HANGUL = re.compile(r'[가-힣]')
@@ -90,7 +90,34 @@ def example(attempt, hints):
     return None
 
 
+def question_card(attempt, turn):
+    question = attempt.definition['questions'].get(turn.question_id)
+    result = turn.result or {}
+    if not question or result.get('outcome') != 'achieved' or not result.get('question_changed'):
+        return None
+    actions = result.get('actions', {})
+    transcript = turn.transcript or ''
+    if not transcript.strip() or not all(actions.get(key) and actions[key] in transcript for key in question['actions']):
+        return None
+    hint = next((hint['text'] for hint in question['hints'] if hint['lang'] == 'en'), None)
+    if not hint or not plain_text(hint) or HANGUL.search(hint) or not re.search('[a-zA-Z]', hint):
+        return None
+    scene, role = attempt.definition['scene'], attempt.definition['role']
+    normalized = key_for(transcript)
+    fields = [hint, scene, role, attempt.definition['title'], question['goal'], question['line'], *question['criteria']]
+    if any(protected_example(field) or normalized in key_for(field)
+           or '<' in field or '>' in field for field in fields):
+        return None
+    return {'kind': 'feedback', 'id': str(turn.request_id), 'question_id': turn.question_id, 'expression': hint,
+            'notes': {'meaning': question['goal'], 'usage': '질문에 답할 때 문장을 시작하는 표현이에요.',
+                      'situation': scene, 'variation': '같은 표현에 다른 세부 내용을 붙여 답해 보세요.'},
+            'review_prompt': {'role': role, 'line': question['line'], 'criteria': question['criteria']}}
+
+
 def feedback(attempt, turn):
+    if (turn is not None and attempt.level > 1 and turn.question_id and not turn.followup
+            and turn.status == 'evaluated' and attempt.review_card_id is None):
+        return question_card(attempt, turn)
     if (not attempt.completed_at or attempt.lesson == CHECK or turn is None or turn.followup or turn.question_id
             or turn.status != 'evaluated'):
         return None
@@ -113,7 +140,14 @@ def feedback(attempt, turn):
 
 
 def visible_sources(session, attempt, hints, turn):
-    sources = [item for item in (example(attempt, hints), feedback(attempt, turn)) if item]
+    if attempt.level > 1:
+        turns = session.scalars(select(LearningTurn).where(
+            LearningTurn.user_id == attempt.user_id, LearningTurn.attempt_id == attempt.id,
+            LearningTurn.status == 'evaluated', LearningTurn.result['question_changed'].as_boolean().is_(True),
+        ).order_by(LearningTurn.created_at, LearningTurn.id))
+        sources = [source for row in turns if (source := feedback(attempt, row))]
+    else:
+        sources = [item for item in (example(attempt, hints), feedback(attempt, turn)) if item]
     if not sources:
         return []
     saved = dict(session.execute(select(LearningCard.expression_key, LearningCard.id).where(
@@ -121,6 +155,7 @@ def visible_sources(session, attempt, hints, turn):
         LearningCard.expression_key.in_(key_for(item['expression']) for item in sources),
     )).all())
     return [{key: value for key, value in item.items() if key in ('kind', 'id', 'hint_index')}
+            | ({'expression': item['expression']} if attempt.level > 1 else {})
             | {'saved_id': saved.get(key_for(item['expression']))} for item in sources]
 
 
@@ -144,14 +179,17 @@ def source_for(session, uid, aid, kind, source_id):
         source = feedback(attempt, turn)
     if source is None or source['id'] != source_id:
         raise missing()
-    return source, {'kind': kind, 'id': source_id, 'attempt_id': str(aid), 'lesson_id': attempt.lesson,
+    extra = ({'level': attempt.level, 'stage': attempt.definition['stage'], 'question_id': source['question_id'],
+              'review_prompt': source['review_prompt']} if 'review_prompt' in source else {})
+    return source, {**extra, 'kind': kind, 'id': source_id, 'attempt_id': str(aid), 'lesson_id': attempt.lesson,
                     'version': attempt.definition['version'],
                     'title': attempt.definition.get('title', LESSONS['cafe']['title'])}
 
 
 def public(card, review_open):
     return {'id': card.id, 'expression': card.expression, **card.notes,
-            'source': card.source, 'created_at': card.created_at, 'review_available': review_open or variant(card) is not None}
+            'source': {key: value for key, value in card.source.items() if key != 'review_prompt'},
+            'created_at': card.created_at, 'review_available': review_open or review_definition(card) is not None}
 
 
 def owned(uid):

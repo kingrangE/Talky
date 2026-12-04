@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Re
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
-from app import learning, learning_cards, learning_review, pilot_pass
+from app import learning, learning_levels, learning_cards, learning_review, pilot_pass
 from app.learning_lesson import OPINION_REASON
 from app.api import user_id
 from app.learning_stage_two import Variant
@@ -16,6 +16,7 @@ router = APIRouter(prefix='/api/learning')
 
 
 class Start(BaseModel):
+    level: int = Field(default=1, ge=1, le=2147483646)
     lesson: str = Field(min_length=1, max_length=32)
     variant: Variant | None = None
 
@@ -81,6 +82,16 @@ def home(uid: str = Depends(user_id)):
     return learning.home(UUID(uid))
 
 
+@router.get('/reports/{level}')
+def level_report(level: int = Path(ge=1, le=2147483646), uid: str = Depends(user_id)):
+    return learning_levels.report(UUID(uid), level)
+
+
+@router.post('/levels/{level}/retry')
+def retry_level(level: int = Path(ge=2, le=2147483647), uid: str = Depends(user_id)):
+    return learning_levels.retry(UUID(uid), level)
+
+
 @router.get('/pilot-pass')
 def my_pilot_pass(uid: str = Depends(user_id)):
     return pilot_pass.status(UUID(uid))
@@ -93,7 +104,7 @@ def start_pilot(rid: UUID, uid: str = Depends(user_id)):
 
 @router.put('/starts/{rid}')
 def start(rid: UUID, body: Start, uid: str = Depends(user_id)):
-    return learning.start(UUID(uid), rid, body.lesson, body.variant)
+    return learning.start(UUID(uid), rid, body.lesson, body.variant, level=body.level)
 
 
 @router.get('/attempts/{aid}')

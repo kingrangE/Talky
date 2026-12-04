@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import or_, select, text
 
+from app.db.job_notifications import INFERENCE_WAIT_CHANNEL
 from app.db.postgres import get_engine
 from app.db.models import MockExamReport, MockExamResponse, MockExamSession
 from app.settings import get_settings
@@ -147,6 +148,7 @@ def resource_slot(kind, *, max_wait_seconds=None):
     import json
     import logging
     started = time.monotonic()
+    notify_at = started
     base = INFERENCE_LOCK if kind == 'inference' else 74211932
     capacity = get_settings().INFERENCE_CAPACITY if kind == 'inference' else get_settings().AUDIO_CAPACITY
     while True:
@@ -158,6 +160,10 @@ def resource_slot(kind, *, max_wait_seconds=None):
                 if connection.scalar(text('SELECT pg_try_advisory_lock(:key)'), {'key':candidate}):
                     key = candidate
                     break
+            # Direct callers such as translations have no queue row the batch supervisor can observe.
+            if key is None and kind == 'inference' and capacity == 1 and time.monotonic() >= notify_at:
+                connection.execute(text(f'NOTIFY {INFERENCE_WAIT_CHANNEL}'))
+                notify_at = time.monotonic() + 1
             connection.commit()
             if key is not None:
                 logging.getLogger('talky.metrics').info(json.dumps({'event':'resource_wait','resource':kind,

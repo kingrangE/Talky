@@ -12,8 +12,8 @@ import time
 
 from sqlalchemy import or_, select
 
-from app.db.job_notifications import JobListener
-from app import learning
+from app.db.job_notifications import INFERENCE_WAIT_CHANNEL, JobListener
+from app import learning, learning_levels
 from app.db.models import ConversationTurn, LearningClerkAudio, LearningTurn, MockExamReport, MockExamResponse
 from app.db.postgres import session_scope
 from app.mock_exam.repository import claim_job, fail_job, recover_jobs
@@ -144,6 +144,57 @@ def _monitor(process, channel, timeout: float, stop: threading.Event) -> bool:
         _stop_process(process)
 
 
+def _generate_level(job):
+    try:
+        with job_budget(job['timeout']):
+            learning_levels.process(job)
+    except Exception as exc:
+        log.warning('level generation failed: %s', type(exc).__name__)
+
+
+def _run_levels(stop, context):
+    # Separate children keep the interactive worker available and allow single-slot inference to yield.
+    while not stop.wait(1):
+        try:
+            job = learning_levels.claim()
+            if job is None:
+                continue
+            with closing(JobListener(INFERENCE_WAIT_CHANNEL)) as waiters:
+                _run_level(job, stop, context, waiters)
+        except Exception:
+            log.exception('level generation supervisor failed')
+
+
+def _run_level(job, stop, context, waiters):
+    preemptible = get_settings().INFERENCE_CAPACITY == 1 and not job['skip']
+    if preemptible:
+        waiters.subscribe()
+        if waiters.connection is None:
+            learning_levels.fail_job(job, interrupted=True)
+            return
+    process = context.Process(target=_generate_level, args=(job,))
+    process.start()
+    deadline = time.monotonic() + job['timeout']
+    interrupted = False
+    try:
+        while process.is_alive() and time.monotonic() < deadline and not stop.is_set():
+            if preemptible:
+                if waiters.wait(0.5) or waiters.connection is None:
+                    interrupted = True
+                    break
+                with session_scope() as session:
+                    if learning_levels.interactive_pending(session, datetime.now(timezone.utc)):
+                        interrupted = True
+                        break
+            else:
+                stop.wait(0.5)
+    finally:
+        _stop_process(process)
+        process.close()
+        # A committed step already released the lease.
+        learning_levels.fail_job(job, interrupted=interrupted or stop.is_set())
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     stop = threading.Event()
@@ -152,6 +203,16 @@ def main() -> None:
     from app.maintenance import start
     start(stop)
     context = multiprocessing.get_context("spawn")
+    batch = threading.Thread(target=_run_levels, args=(stop, context), name='learning-levels')
+    batch.start()
+    try:
+        _supervise_interactive(stop, context)
+    finally:
+        stop.set()
+        batch.join()
+
+
+def _supervise_interactive(stop, context):
     while not stop.is_set():
         receiver, sender = context.Pipe(duplex=False)
         process = context.Process(target=_run_worker, args=(sender,))

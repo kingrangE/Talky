@@ -38,6 +38,7 @@
 .learning .learn-scene[data-lesson="community-plan"],
 .learning .learn-scene[data-lesson="opinion-reason"],
 .learning .learn-scene[data-lesson="directions"] { background: #cbe4d7; }
+.learning .learn-scene[data-lesson^="level-"],
 .learning .learn-scene[data-lesson="station-trip"] { background: #dae6ed; }
 .learning .learn-scene[data-lesson="dessert-check"] { background: #efd2db; }
 .learning .learn-scene:has(.learn-scene-icon) { position: relative; }
@@ -185,3 +186,27 @@
 @media (max-width: 960px) {
   .learning { grid-template-columns: minmax(0, 1fr); max-width: 660px; }
 }
+
+.learning .learn-level-finish {
+  padding: 14px 18px;
+  margin: 16px 0;
+  border-radius: 16px;
+  background: #fff1d6;
+  color: #594120;
+  font-weight: 750;
+}
+.learning .learn-level-star { display: inline-block; margin-right: .5em; color: #a65a0c; }
+.learning .learn-level-finish.is-new .learn-level-star { animation: learning-celebrate 1.1s ease-out both; }
+@keyframes learning-celebrate {
+  0% { transform: scale(.5) rotate(-25deg); }
+  45% { transform: scale(1.6) rotate(12deg); }
+  75% { transform: scale(.95) rotate(-6deg); }
+  100% { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .learning .learn-level-finish.is-new .learn-level-star { animation: none; }
+}
+.learning .learn-level-reports details { margin-top: 10px; }
+.learning .learn-level-reports summary { cursor: pointer; padding: 10px 0; font-weight: 750; }
+.learning .learn-level-reports summary:focus-visible { outline: 3px solid #7d4bb1; }
+.learning .learn-final-medal { animation: none; }

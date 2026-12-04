@@ -37,14 +37,18 @@ VARIANTS = {
 }
 
 
-def variant(card):
+def review_definition(card):
     src = card.source
-    if src.get('kind') != 'example':
+    prompt = src.get('review_prompt')
+    if src.get('level', 1) > 1 and src.get('question_id') and prompt:
+        return {'lesson_id': LESSON, 'variant_id': 'generated-question', 'version': 1,
+                'title': '표현 카드 말하기 복습', 'scene': card.notes['situation'], 'role': prompt['role'],
+                'line': prompt['line'], 'goal': card.notes['meaning'], 'success': '질문에 맞게 답했어요.',
+                'action': 'answer_question', 'criteria': ' '.join(prompt['criteria']),
+                'examples': [], 'hints': [{'label': '문장 시작', 'lang': 'en', 'text': card.expression}]}
+    variant_id = SITUATIONS.get((src.get('lesson_id'), src.get('id'), src.get('version')))
+    if src.get('kind') != 'example' or not variant_id:
         return None
-    return SITUATIONS.get((src.get('lesson_id'), src.get('id'), src.get('version')))
-
-
-def definition(variant_id):
     situation = VARIANTS[variant_id]
     example = situation['example']
     return {key: value for key, value in situation.items() if key != 'example'} | {

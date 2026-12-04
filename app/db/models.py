@@ -93,6 +93,7 @@ class LearningAttempt(Base):
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     pilot_pass_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('pilot_passes.id'), index=True)
     lesson: Mapped[str] = mapped_column(String(32))
+    level: Mapped[int] = mapped_column(server_default=text("1"))
     review_card_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('learning_cards.id', ondelete='CASCADE'))
     definition: Mapped[dict] = mapped_column(JSONB)
     hint_count: Mapped[int] = mapped_column(default=0)
@@ -102,6 +103,25 @@ class LearningAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     followup_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_two_progress: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class LearningLevel(Base):
+    __tablename__ = 'learning_levels'
+    __table_args__ = (Index('ix_learning_levels_pending', 'status', 'lease_until',
+                            postgresql_where=text("status IN ('step_queued', 'step_processing')")),)
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    level: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), server_default='step_queued')
+    attempts: Mapped[int] = mapped_column(server_default=text('0'))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checkpoint: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    claims: Mapped[int] = mapped_column(server_default=text('0'))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lessons: Mapped[list | None] = mapped_column(JSONB)
+    report: Mapped[dict | None] = mapped_column(JSONB)
+    source: Mapped[str | None] = mapped_column(String(16))
 
 
 class LearningRecommendation(Base):

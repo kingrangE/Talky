@@ -10,14 +10,14 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from app import learning, learning_evaluation, learning_review
+from app import learning, learning_evaluation, learning_levels, learning_personalization, learning_review
 from app.agents.nodes import stt
 from app.api import app
 from app.db import postgres
 from app.db.models import LearningAttempt, LearningReviewStats, LearningTurn, PendingAudioDeletion
 from app.errors import UserFacingError
 from app.mock_exam.repository import cleanup_expired
-from test_learning import CHECK, TRANSCRIPT, WAV, advance, cafe, process, receipt, start
+from test_learning import CHECK, TRANSCRIPT, WAV, advance, cafe, legacy_attempt, model, process, receipt, start
 from test_learning_cards import CARDS, NOTES, finish_with_notes, open_example, save_card, source
 from test_operational_migration import migration_db
 
@@ -139,6 +139,133 @@ def test_review_resume_evaluation_and_stats_leave_curriculum_unchanged(cafe, mon
         review_turns = session.scalars(select(LearningTurn).join(LearningAttempt).where(
             LearningAttempt.review_card_id == UUID(card['id']))).all()
         assert all(turn.transcript is None and 'evidence' not in turn.result for turn in review_turns)
+
+
+def test_saved_card_survives_level_publication_and_resumes_across_sessions(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+    uid = UUID(owner.get('/api/auth/me').json()['id'])
+    original = legacy_attempt(owner, scope)
+    open_example(owner, original)
+    card = save_card(owner, source(original, 'example', 'iced-latte')).json()
+    assert card['source']['version'] == 1
+    item = f'{CARDS}/{card["id"]}'
+    key = uuid4()
+    review = attempt_path(begin(owner, card, key))
+    with scope() as session:
+        learning_levels.enqueue(session, uid, 2)
+        learning_levels.enqueue(session, uid, 2)
+    assert owner.get(CARDS).json() == [card]
+    learning_levels.process(learning_levels.claim())
+    assert learning_levels.claim() is None
+
+    with TestClient(app, cookies=owner.cookies) as reopened:
+        home = reopened.get('/api/learning').json()
+        assert home['level'] == 2
+        lesson = home['stages'][0]['lesson_id']
+        started = reopened.put(f'/api/learning/starts/{uuid4()}', json={'level': 2, 'lesson': lesson})
+        assert started.status_code == 200, started.text
+        assert started.json()['level'] == 2
+        home = reopened.get('/api/learning').json()
+        assert home['stages'][0]['active_id'] == started.json()['id']
+        assert other.get('/api/learning').json()['level'] == 1
+        assert reopened.get(CARDS).json() == [card]
+        assert reopened.get(item).json() == card
+        assert other.get(CARDS).json() == []
+        assert other.get(item).status_code == begin(other, card).status_code == 404
+        assert other.get(review).status_code == 404
+        assert attempt_path(begin(reopened, card, key)) == review
+        assert attempt_path(begin(reopened, card)) == review
+        review_model(monkeypatch, CORRECT, 'achieved')
+        turn = receipt(review)
+        assert reopened.put(turn, content=WAV).status_code == 200
+        process('learning')
+        assert reopened.get(review).json()['completed']
+        assert reopened.get('/api/learning').json() == home
+        assert reopened.get(item).json() == card
+
+
+def test_generated_question_card_uses_owned_snapshot_at_level_three(cafe, monkeypatch):
+    owner, other, scope, _ = cafe
+    uid = UUID(owner.get('/api/auth/me').json()['id'])
+    legacy = make_card(owner)
+    with monkeypatch.context() as detail_model:
+        advance(owner, detail_model, 'cafe', TRANSCRIPT)
+    def card_lesson(user, level, records, state, *, skip_failed_call):
+        output = learning_personalization.fallback_level(user, level, records)
+        # Repeat the first question to exercise account-wide deduplication of its expression.
+        output['lessons'] = [output['lessons'][0]] * 5
+        return {'state': None, 'output': output}
+    monkeypatch.setattr(learning_personalization, 'advance_level', card_lesson)
+    with scope() as session:
+        learning_levels.enqueue(session, uid, 2)
+    monkeypatch.setattr(learning, 'synthesize_clerk', lambda _: WAV)
+    learning_levels.process(learning_levels.claim())
+    for stage in owner.get('/api/learning').json()['stages']:
+        opened = owner.put(f'/api/learning/starts/{uuid4()}', json={'level': 2, 'lesson': stage['lesson_id']})
+        path = attempt_path(opened)
+        for index, answer in enumerate(('Tuesday works for me.', 'My train leaves earlier.')):
+            question = owner.get(path).json()['question_id']
+            if stage['stage'] == 1 and index == 0:
+                hint = owner.put(f'{path}/hints/1?question={question}').json()['hints'][0]['text']
+                question_line = owner.get(path).json()['line']
+                wrong = receipt(path)
+                assert owner.put(wrong + '/text?question=' + question, json={'text': 'Hello there.'}).status_code == 200
+                with monkeypatch.context() as detail_model:
+                    model(detail_model, {'first': None, 'second': None})
+                    process('learning')
+                assert owner.get(path).json()['card_sources'] == []
+                assert save_card(owner, source(path, 'feedback', wrong.split('/')[-1])).status_code == 404
+            turn = receipt(path)
+            payload = source(path, 'feedback', turn.split('/')[-1])
+            assert save_card(owner, payload).status_code == 404
+            url = turn + '/text?question=' + question
+            assert owner.put(url, json={'text': answer}).status_code == 200
+            with monkeypatch.context() as detail_model:
+                model(detail_model, {'first': answer, 'second': None})
+                process('learning')
+            assert owner.put(url, json={'text': answer}).json()['result']['outcome'] == 'achieved'
+            sources = owner.get(path).json()['card_sources']
+            assert len(sources) == index + 1
+            if stage['stage'] == 1 and index == 0:
+                key = uuid4()
+                generated = save_card(owner, payload, key).json()
+                assert generated['expression'] == sources[0]['expression'] == hint
+                assert owner.get(path).json()['card_sources'][0]['saved_id'] == generated['id']
+                assert generated['source']['question_id'] == question
+                assert generated['source']['level'] == 2 and generated['source']['stage'] == 1
+                assert answer not in str(generated) and 'review_prompt' not in generated['source']
+                assert save_card(owner, payload, key).json() == save_card(owner, payload).json() == generated
+                assert save_card(other, payload).status_code == 404
+            elif stage['stage'] == 2 and index == 0:
+                assert sources[0]['saved_id'] == generated['id']
+                assert save_card(owner, payload, key).status_code == 409
+                assert save_card(owner, payload).json() == generated
+
+    learning_levels.process(learning_levels.claim())
+    home = owner.get('/api/learning').json()
+    assert home['level'] == 3 and other.get(CARDS).json() == []
+    assert owner.get(CARDS).json() == [generated, legacy]
+    for card in (legacy, generated):
+        assert owner.get(f'{CARDS}/{card["id"]}').json() == card
+        assert other.get(f'{CARDS}/{card["id"]}').status_code == begin(other, card).status_code == 404
+        review = begin(owner, card)
+        review_path = attempt_path(review)
+        assert attempt_path(begin(owner, card)) == review_path
+        assert other.get(review_path).status_code == 404
+        assert card['expression'] not in review.text
+        if card == generated:
+            assert review.json()['line'] == question_line
+            assert owner.put(review_path + '/hints/1').json()['hints'][0]['text'] == card['expression']
+            utterance = 'Wednesday is better for me.'
+            monkeypatch.setattr(stt, 'transcribe_conversation', lambda *_a, **_kw: (utterance, 'en', False))
+            model(monkeypatch, {'outcome': 'achieved', 'action_id': 'answer_question', 'evidence': 'Wednesday'})
+        else:
+            review_model(monkeypatch, CORRECT, 'achieved')
+        turn = receipt(review_path)
+        assert owner.put(turn, content=WAV).status_code == 200
+        process('learning')
+        assert owner.get(review_path).json()['completed']
+    assert owner.get('/api/learning').json() == home
 
 
 def test_no_review_for_nonmatched_feedback_and_direction_is_a_new_target(cafe, monkeypatch):

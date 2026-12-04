@@ -189,11 +189,11 @@ export default function ExpressionCards({ cardId, onSelect, onReview, onBack }) 
       <button className="learn-back" disabled={busy} onClick={() => { onSelect(null); setDeleteError(''); setReviewError(''); }}>‹ 카드 목록</button>
       <h2 ref={heading} tabIndex={-1} lang="en">{current.expression}</h2>
       <dl>
-        <dt>한국어 뜻</dt><dd>{current.meaning}</dd>
+        <dt>{current.source.question_id ? '말하기 목표' : '한국어 뜻'}</dt><dd>{current.meaning}</dd>
         <dt>언제 써요?</dt><dd>{current.usage}</dd>
         <dt>상황</dt><dd>{current.situation}</dd>
         <dt>바꿔 말하기</dt><dd>{current.variation}</dd>
-        <dt>출처</dt><dd>{current.source.title} · {current.source.kind === 'example' ? '예문' : '결과 표현'}</dd>
+        <dt>출처</dt><dd>{current.source.title} · {current.source.question_id ? '문장 시작 표현' : current.source.kind === 'example' ? '예문' : '결과 표현'}</dd>
       </dl>
       <div className="learn-actions">
         {current.review_available && <button className="learn-action" disabled={busy} onClick={() => review(current)}>
