@@ -109,13 +109,18 @@ class Credentials(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
-@app.post('/api/auth/register', status_code=201)
+def require_password_login():
+    if not get_settings().PASSWORD_LOGIN_ENABLED:
+        raise HTTPException(403, 'Google 계정으로 로그인해 주세요.')
+
+
+@app.post('/api/auth/register', status_code=201, dependencies=[Depends(require_password_login)])
 def register(body: Credentials):
     auth.register_user(body.login_name, body.password)
     return {'ok': True}
 
 
-@app.post('/api/auth/login')
+@app.post('/api/auth/login', dependencies=[Depends(require_password_login)])
 def login(body: Credentials, request: Request, response: Response):
     uid = auth.authenticate(body.login_name, body.password)
     if not uid:

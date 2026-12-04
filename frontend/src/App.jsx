@@ -180,75 +180,14 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
   </div>;
 }
 
-function Auth({ onLogin, onGuest, learningLogin }) {
-  const [googleReady, setGoogleReady] = useState(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
-  const [localOpen, setLocalOpen] = useState(false);
-  const showLocal = googleReady === false || localOpen;
-  const [signup, setSignup] = useState(false);
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
-  const [repeat, setRepeat] = useState('');
-  const [visible, setVisible] = useState(false);
-  const [field, setField] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const nameRule = '영문 또는 숫자로 시작하는 3~64자예요. 점(.), 밑줄(_), 하이픈(-)도 쓸 수 있어요. 영문은 소문자로 저장돼요.';
-  function switchMode(next) {
-    setSignup(next); setError(''); setField(''); setVisible(false); setPassword(''); setRepeat('');
-  }
-  async function submit(event) {
-    event.preventDefault();
-    if (busy || googleBusy || !showLocal) return;
-    const form = event.currentTarget;
-    function invalid(id, message) {
-      setField(id); setError(message); form.elements.namedItem(id)?.focus();
-    }
-    setError(''); setField('');
-    const credentials = { login_name: name.trim().toLowerCase(), password };
-    if (signup) {
-      if (!/^[a-z0-9][a-z0-9_.-]{2,63}$/.test(credentials.login_name)) return invalid('login-name', nameRule);
-      const length = Array.from(password).length;
-      if (length < 8 || length > 24) return invalid('password', '비밀번호를 8~24자로 입력해 주세요.');
-      if (password !== repeat) return invalid('repeat', '두 비밀번호가 달라요. 확인란에 다시 입력해 주세요.');
-    }
-    setBusy(true);
-    let created = false;
-    try {
-      if (signup) {
-        await api('/auth/register', json('POST', credentials));
-        created = true;
-      }
-      await api('/auth/login', json('POST', credentials));
-      onLogin(await api('/auth/me'));
-    } catch (err) {
-      if (created) {
-        switchMode(false);
-        setError('계정은 만들어졌어요. 자동 로그인을 완료하지 못했어요. 방금 만든 아이디와 비밀번호로 로그인해 주세요.');
-      } else if (signup && err.status === 400 && err.message.includes('아이디')) {
-        invalid('login-name', err.message);
-      } else if (signup && (!err.status || err.status >= 500)) {
-        setError('가입 결과를 확인하지 못했어요. 기존 계정 로그인에서 입력한 정보로 먼저 로그인해 보세요.');
-      } else setError(err.message);
-    } finally { setBusy(false); }
-  }
-  return <main className="auth-layout"><section className="auth-story"><a className="brand" href="/"><Mark/>talky<span className="brand-period">.</span></a><div className="auth-copy"><span className="intro-line">나답게 말하는 영어</span><h1>하고 싶은 이야기부터<br/>시작해 보세요.</h1><p>잠깐의 일상도, 길었던 하루도.<br/>Talky와 나누며 나만의 영어를 만들어 가요.</p><div className="conversation-preview" aria-hidden="true"><span>오늘은 새로운 도전을 했어요.</span><span>I tried something new today.</span></div></div><p className="auth-foot">조금 서툴러도 괜찮아요.</p></section>
-    <section className="auth-form-panel"><div className="auth-options"><h1>{showLocal && signup ? '새 계정 만들기' : 'Talky 로그인'}</h1>
-      <p>{learningLogin ? '선택한 회화 학습으로 돌아가요.' : '내 계정에서 대화와 학습 기록을 이어가세요.'}</p>
-      <GoogleLogin onLogin={onLogin} onReady={setGoogleReady} onBusy={setGoogleBusy} localActive={busy}/>
-      {googleReady !== false && <button type="button" className="local-choice quiet" aria-expanded={localOpen} disabled={busy || googleBusy} onClick={() => setLocalOpen(!localOpen)}>아이디로 계속하기</button>}
-      {showLocal && <form className="auth-form" onSubmit={submit} onFocus={() => setLocalOpen(true)} onChange={() => { if (error) { setError(''); setField(''); } }}>
-      <div className="auth-modes" role="group" aria-label="계정 이용 방법">
-        <button type="button" aria-pressed={!signup} disabled={busy} onClick={() => signup && switchMode(false)}>기존 계정 로그인</button>
-        <button type="button" aria-pressed={signup} disabled={busy} onClick={() => !signup && switchMode(true)}>새 계정 가입</button>
-      </div>
-      <label htmlFor="login-name">아이디</label><input id="login-name" name="login-name" autoComplete="username" autoCapitalize="none" autoCorrect="off" value={name} onChange={e => setName(e.target.value)} maxLength={64} required spellCheck={false} aria-invalid={field === 'login-name'} aria-describedby={[signup && 'name-rule', field === 'login-name' && 'auth-error'].filter(Boolean).join(' ') || undefined}/>
-      {signup && <small id="name-rule">{nameRule}</small>}
-      <div className="auth-password-label"><label htmlFor="password">비밀번호</label><button className="text-button" type="button" aria-pressed={visible} aria-label="비밀번호 표시" onClick={() => setVisible(!visible)}>{visible ? '숨기기' : '표시'}</button></div>
-      <input id="password" name="password" type={visible ? 'text' : 'password'} autoComplete={signup ? 'new-password' : 'current-password'} value={password} onChange={e => setPassword(e.target.value)} maxLength={signup ? undefined : 128} required aria-invalid={field === 'password'} aria-describedby={field === 'password' ? 'auth-error' : signup ? 'password-rule' : undefined}/>
-      {signup && <><small id="password-rule">8~24자로 입력해 주세요.</small><label htmlFor="repeat">비밀번호 확인</label><input id="repeat" name="repeat" type={visible ? 'text' : 'password'} autoComplete="new-password" value={repeat} onChange={e => setRepeat(e.target.value)} required aria-invalid={field === 'repeat'} aria-describedby={field === 'repeat' ? 'auth-error' : undefined}/></>}
-      {error && <p id="auth-error" className="notice" role="alert">{error}</p>}
-      <button className="primary auth-submit" disabled={busy}>{busy ? '확인하고 있어요…' : signup ? '가입하고 계속하기' : '로그인'}</button></form>}<button type="button" className="guest-exam text-button" onClick={onGuest}>로그인 없이 모의고사 체험</button>
+function Auth({ onLogin, onGuest }) {
+  return <main className="auth-layout"><section className="auth-story"><a className="brand" href="/"><Mark/>talky<span className="brand-period">.</span></a>
+    <div className="auth-copy"><span className="intro-line">영어 회화 학습</span><h1>내 이야기를<br/>영어로 말해 보세요.</h1><p>일상 속 상황을 단계별로 연습하고, 배운 표현을 다시 꺼내 써요.</p>
+    <div className="conversation-preview" aria-hidden="true"><span>오늘은 새로운 도전을 했어요.</span><span>I tried something new today.</span></div></div></section>
+    <section className="auth-form-panel"><div className="auth-options"><h2>회화 학습 시작하기</h2>
+      <p>Google 계정으로 로그인하고 내 회화 학습을 이어가세요.</p>
+      <GoogleLogin onLogin={onLogin}/>
+      <button type="button" className="guest-exam text-button" onClick={onGuest}>비회원 토익스피킹 모의고사 체험</button>
     </div></section></main>;
 }
 
@@ -578,7 +517,7 @@ export default function App() {
   const params = entryUrl.searchParams;
   const [paymentReturn, setPaymentReturn] = useState(() => params.has('testPayment'));
   const [cid, setCid] = useState(params.get('c'));
-  const [view, setView] = useState(params.has('learning') ? 'learning' : params.has('exam') ? 'exam' : 'chat');
+  const [view, setView] = useState(params.has('learning') ? 'learning' : params.has('exam') ? 'exam' : params.has('c') || params.has('chat') || params.has('tts') ? 'chat' : 'learning');
   const [learningAttempt, setLearningAttempt] = useState(params.get('lesson'));
   const [learningCards, setLearningCards] = useState(params.has('cards'));
   const [cardId, setCardId] = useState(params.get('card'));
@@ -651,8 +590,9 @@ export default function App() {
     setView(next); setNavOpen(false); setLearningAttempt(null); setLearningCards(false);
     setCardId(null); setReviewId(null);
     const url = new URL(location.href);
-    for (const param of ['exam', 'tts', 'learning', 'lesson', 'cards', 'card', 'review', 'testPayment', 'checkoutOrder', 'orderId', 'paymentKey', 'amount', 'code', 'message']) url.searchParams.delete(param);
-    if (next !== 'chat') url.searchParams.set(next, '1');
+    for (const param of ['exam', 'chat', 'c', 'tts', 'learning', 'lesson', 'cards', 'card', 'review', 'testPayment', 'checkoutOrder', 'orderId', 'paymentKey', 'amount', 'code', 'message']) url.searchParams.delete(param);
+    url.searchParams.set(next, '1');
+    if (next === 'chat' && cid) url.searchParams.set('c', cid);
     history.replaceState({}, '', url);
   }
   function openLearningAttempt(id) {
@@ -682,12 +622,12 @@ export default function App() {
     history.replaceState({}, '', url);
   }
   if (user === undefined) return <main className="loading-screen"><div className="brand"><Mark/>talky.</div><p role="status">대화를 준비하고 있어요…</p><Notice>{error}</Notice>{error && <button className="primary" onClick={checkLogin}>다시 연결</button>}</main>;
-  if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => openView('chat')}>로그인으로 돌아가기</button></header><Exam/></main>;
-  if (!user) return <Auth learningLogin={view === 'learning'} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); }}/>;
+  if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => openView('learning')}>로그인으로 돌아가기</button></header><Exam/></main>;
+  if (!user) return <Auth onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); }}/>;
   const destinations = [
-    { id: 'chat', icon: 'chat', label: '영어 회화', mobile: '자유대화' },
-    { id: 'exam', icon: 'book', mobileIcon: 'exam', label: '스피킹 모의고사', mobile: '모의고사' },
     { id: 'learning', icon: 'book', label: '회화 학습', mobile: '회화 학습' },
+    { id: 'chat', icon: 'chat', label: '자유대화', mobile: '자유대화' },
+    { id: 'exam', icon: 'exam', label: '토익스피킹 모의고사', mobile: '모의고사' },
   ];
   function navigationButton(item, mobile = false) {
     return <button key={item.id} className={view === item.id ? 'selected' : ''}
@@ -697,7 +637,7 @@ export default function App() {
     </button>;
   }
   const sidebar = <>
-    <a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}>
+    <a className="brand" href="/" onClick={e => { e.preventDefault(); openView('learning'); }}>
       <Mark/>talky<span className="brand-period">.</span>
     </a>
     <button className="primary new-conversation" onClick={() => choose(null)}>
@@ -722,7 +662,7 @@ export default function App() {
       <button className="icon-button" aria-label="로그아웃" onClick={async () => {
         try {
           await api('/auth/logout', { method: 'POST' });
-          setUser(null); setCid(null); setList([]); openView('chat');
+          setUser(null); setCid(null); setList([]); openView('learning');
         } catch (err) { setError(err.message); }
       }}><Icon name="logout" size={18}/></button>
     </footer>

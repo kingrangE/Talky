@@ -38,8 +38,17 @@ def test_auth_required_cookie_purpose_and_cross_origin_write(web):
     assert response.headers['cache-control'] == 'no-store'
 
 
+def test_password_endpoints_are_disabled_by_default(web, monkeypatch):
+    monkeypatch.delenv('PASSWORD_LOGIN_ENABLED')
+    get_settings.cache_clear()
+    for endpoint in ('login', 'register'):
+        response = web.post('/api/auth/' + endpoint, json={'login_name': 'someone', 'password': 'valid-password'})
+        assert response.status_code == 403
+        assert api.COOKIE not in response.cookies
+
+
 def test_upload_boundary_and_validation_do_not_echo_secrets(web, monkeypatch):
-    monkeypatch.setattr(api, 'get_settings', lambda: SimpleNamespace(MAX_AUDIO_BYTES=128))
+    monkeypatch.setattr(api, 'get_settings', lambda: SimpleNamespace(MAX_AUDIO_BYTES=128, PASSWORD_LOGIN_ENABLED=True))
     assert web.put(f'/api/conversations/{uuid.uuid4()}/turns/{uuid.uuid4()}/voice', content=b'x' * 33000).status_code == 413
     secret = 'do-not-echo-this-password'
     response = web.post('/api/auth/login', json={'login_name': 'x' * 100, 'password': secret})

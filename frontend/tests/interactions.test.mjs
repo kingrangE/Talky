@@ -93,7 +93,7 @@ test('anonymous visitors can open the existing mock exam without registering', a
     return response({ allowed: true, daily_limit: 1, global_limit: 1 });
   };
   await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-  const button = [...document.querySelectorAll('button')].find(b => b.textContent === '로그인 없이 모의고사 체험');
+  const button = [...document.querySelectorAll('button')].find(b => b.textContent === '비회원 토익스피킹 모의고사 체험');
   assert.ok(button);
   await React.act(async () => { button.click(); await tick(); });
   assert.match(document.querySelector('.exam-intro').textContent, /11개 문항/);
@@ -1319,45 +1319,20 @@ test('a signed-in legacy bookmark opens learning without starting a lesson or lo
   } finally { history.replaceState({}, '', '/'); }
 });
 
-test('signup uses the login session and recovers an interrupted automatic login at the learning destination', async () => {
-  history.replaceState({}, '', '/?practice=login');
-  let registered = 0, logins = 0, authenticated = false;
-  globalThis.fetch = async (url, options = {}) => {
-    if (url === '/api/auth/google/config') return response(null);
-    if (url === '/api/auth/me') return authenticated ? response({ id: 'u', name: 'learner' }) : response({}, 401);
-    if (url === '/api/auth/register' || url === '/api/auth/login') {
-      assert.deepEqual(JSON.parse(options.body), { login_name: 'learner', password: 'test-example' });
-      if (url.endsWith('/register')) { registered++; return response({ ok: true }, 201); }
-      if (++logins === 1) return response({ detail: '일시적인 실패' }, 503);
-      authenticated = true; return response({ id: 'u' });
-    }
-    if (url.startsWith('/api/conversations?')) return response([]);
-    if (url === '/api/learning') return response({ route: [] });
-    throw new Error('unexpected request ' + url);
-  };
-  const fill = async (id, value) => React.act(async () => {
-    const input = document.getElementById(id);
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  const submit = () => React.act(async () => {
-    document.querySelector('.auth-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await tick();
-  });
-  try {
-    await React.act(async () => { root.render(React.createElement(App)); await tick(); });
-    await React.act(async () => document.querySelectorAll('.auth-modes button')[1].click());
-    await fill('login-name', 'Learner'); await fill('password', 'test-example'); await fill('repeat', 'different');
-    await submit(); assert.equal(document.activeElement.id, 'repeat'); assert.equal(registered, 0);
-    await fill('repeat', 'test-example'); await submit();
-    assert.match(document.querySelector('[role=alert]').textContent, /계정은 만들어졌어요/);
-    assert.equal(document.querySelector('#login-name').value, 'Learner');
-    assert.equal(document.querySelector('#password').type, 'password');
-    await fill('password', 'test-example'); await submit();
-    assert.equal(registered, 1); assert.equal(logins, 2);
-    assert.ok(document.querySelector('.learning'));
-    assert.equal(location.search, '?learning=1');
-  } finally { history.replaceState({}, '', '/'); }
+test('signed-in visitors start in learning at the root URL', async () => {
+  history.replaceState({}, '', '/');
+  globalThis.fetch = async url => url === '/api/auth/me' ? response({id: 'u'}) : response([]);
+  await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  assert.equal(document.querySelector('.mobile-navigation [aria-current=page]').textContent, '회화 학습');
+});
+
+test('Google outage offers retry without password signup or login', async () => {
+  history.replaceState({}, '', '/');
+  globalThis.fetch = async url => url === '/api/auth/me' ? response({}, 401) : response({});
+  await React.act(async () => { root.render(React.createElement(App)); await tick(); });
+  assert.match(document.querySelector('.google-login [role=alert]').textContent, /Google/);
+  assert.equal(document.querySelector('input[type=password]'), null);
+  assert.ok(document.querySelector('.google-login > button'));
 });
 
 test('Google retry refreshes the nonce and resumes learning without a profile form', async () => {

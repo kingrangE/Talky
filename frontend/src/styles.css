@@ -72,7 +72,7 @@ small { font-size: .8125rem; color: var(--muted); }
 .conversation-preview span:last-child { margin-left: 24px; background: #f3eaf3; }
 .auth-form-panel { display: flex; align-items: center; justify-content: center; padding: 64px 32px; }
 .auth-options { width: min(100%, 440px); }
-.auth-options h1 { font-size: clamp(1.7rem, 3vw, 2.2rem); margin-bottom: 12px; }
+.auth-options h2 { font-size: clamp(1.7rem, 3vw, 2.2rem); margin-bottom: 12px; }
 .auth-options > p { font-size: .9375rem; color: var(--muted); margin-bottom: 32px; }
 .auth-form label { margin: 20px 0 8px; }
 .auth-form small { display: block; margin-top: 8px; }
@@ -259,7 +259,7 @@ th, td { text-align: left; padding: 12px; border: 1px solid #c5afa9; }
   .auth-copy, .auth-foot { display: none; }
   .auth-form-panel { padding: 16px 12px 28px; align-items: flex-start; }
   .auth-options { width: 100%; max-width: 420px; }
-  .auth-options h1 { font-size: 1.55rem; }
+  .auth-options h2 { font-size: 1.55rem; }
   .auth-options > p { margin-bottom: 16px; }
   .app-shell {
     height: var(--keyboard-height, 100dvh);
