@@ -151,6 +151,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
   const opinion = data?.lesson_id === 'opinion-reason';
   const textAllowed = opinion || (!reviewCardId && data?.question_id && (data.stage >= 2 || data.level > 1));
   const heading = useRef(null);
+  const reportsHeading = useRef(null);
   const scope = useRef(null);
   const capture = useRef(null);
   const captureRequest = useRef(0);
@@ -644,6 +645,8 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
           {review ? '‹ 카드로 돌아가기' : '‹ 회화 학습'}
         </button>}
         {!review && <button className="learn-secondary" onClick={onCards}>내 표현 카드</button>}
+        {(screen === 'home' || finalResult) && reports?.length > 0 && <button className="learn-secondary mobile-report-link"
+          onClick={() => reportsHeading.current?.focus()}>학습 리포트</button>}
       </nav>
       <h1 className="learn-title" ref={heading} tabIndex={-1}>{title}</h1>
       {showFinish && <LevelFinish key={level} level={level} completionId={completionId}/>}
@@ -767,7 +770,7 @@ function LearningScreen({ attemptId, onNavigate, onCards, reviewCardId }) {
       </article>}
       {screen === 'result' && (next?.stage === 2 || !data.stage) && course}
       {(screen === 'home' || finalResult) && reports?.length > 0 && <section className="learn-card learn-body learn-course learn-level-reports">
-        <h2>레벨별 학습 리포트</h2>
+        <h2 tabIndex={-1} ref={reportsHeading}>레벨별 학습 리포트</h2>
         {reports.map(report => <LevelReport key={report.level} level={report.level}/>)}
       </section>}
       {!data && !error && <p role="status">수업을 불러오고 있어요…</p>}

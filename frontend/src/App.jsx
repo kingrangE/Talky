@@ -165,7 +165,7 @@ export function Composer({ disabled, onSend, draft, setDraft, mode, setMode }) {
     <Notice>{error}</Notice>
     {mode === 'text' ? <form className="text-composer" onSubmit={event => { event.preventDefault(); if (!disabled && draft.trim()) { void unlockAudio().catch(() => {}); onSend(draft); } }}>
       <label className="sr-only" htmlFor="message">보낼 메시지</label>
-      <textarea id="message" rows={2} value={draft} maxLength={4000} placeholder="한국어도, 영어도 괜찮아요. 편하게 이야기해 보세요."
+      <textarea id="message" enterKeyHint="send" rows={2} value={draft} maxLength={4000} placeholder="한국어도, 영어도 괜찮아요. 편하게 이야기해 보세요."
         onChange={event => setDraft(event.target.value)} onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault(); if (!disabled && draft.trim()) { void unlockAudio().catch(() => {}); onSend(draft); }
@@ -432,7 +432,11 @@ export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user })
   const turns = mergeTurns(data?.turns || [], locals.filter(turn => turn.conversation_id === cid || (!cid && !turn.conversation_id)));
   const messages = data?.messages || [];
   const outstanding = turns.some(turn => ['queued', 'processing', 'sending', 'unconfirmed'].includes(turn.status));
-  useEffect(() => { if (nearBottom.current) bottom.current?.scrollIntoView({ block: 'end', behavior: 'instant' }); }, [messages.length, turns.length, turns.filter(t => t.has_output_audio).length, cid]);
+  useEffect(() => {
+    if (!messages.length && !turns.length) {
+      if (scroll.current) scroll.current.scrollTop = 0;
+    } else if (nearBottom.current) bottom.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
+  }, [messages.length, turns.length, turns.filter(t => t.has_output_audio).length, cid]);
   async function send(content, preview, clearClip, previous) {
     if (inFlight.current || (!cid && savingTitle) || (outstanding && !previous)) return;
     inFlight.current = true; setError('');
@@ -537,7 +541,7 @@ export function Conversation({ cid, onRefresh, onCreated, onTitleChange, user })
     </header>
     <div className="chat-scroll" ref={scroll} onScroll={() => { const el = scroll.current; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120; }}><div className="chat-content"><Notice>{error}</Notice>
       {loading && <p className="muted" role="status">대화를 불러오고 있어요…</p>}
-      {!loading && !messages.length && !turns.length && <div className="empty-conversation"><div className="empty-mark"><Mark/></div><h2>오늘은 어떤 이야기를 해볼까요?</h2><p>주제를 고르면 Talky가 먼저 말을 걸어요.<br/>아래에서 직접 이야기하며 시작해도 좋아요.</p><div className="starter-prompts" aria-label="AI가 먼저 시작할 대화 주제">{[['daily','오늘의 일상'],['travel','여행'],['food','음식'],['hobbies','취미'],['work','일과 학교'],['random','아무 주제나'],['opinion-transfer','선택과 이유']].map(([topic,label]) => <button key={topic} disabled={outstanding || inFlight.current || savingTitle} onClick={() => { void unlockAudio().catch(() => {}); void send({ starter_topic: topic }); }}>{label}<span aria-hidden="true">↗</span></button>)}</div></div>}
+      {!loading && !messages.length && !turns.length && <div className="empty-conversation"><div className="empty-mark"><Mark/></div><h2>오늘은 어떤 이야기를 해볼까요?</h2><p>주제를 고르면 Talky가 먼저 말을 걸어요.<br/> 아래에서 직접 이야기하며 시작해도 좋아요.</p><div className="starter-prompts" aria-label="AI가 먼저 시작할 대화 주제">{[['daily','오늘의 일상'],['travel','여행'],['food','음식'],['hobbies','취미'],['work','일과 학교'],['random','아무 주제나'],['opinion-transfer','선택과 이유']].map(([topic,label]) => <button key={topic} disabled={outstanding || inFlight.current || savingTitle} onClick={() => { void unlockAudio().catch(() => {}); void send({ starter_topic: topic }); }}>{label}<span aria-hidden="true">↗</span></button>)}</div></div>}
       {messages.map((message, index) => {
         const turn = turns.find(t => t.result?.[message.role === 'user' ? 'user_message_id' : 'assistant_message_id'] === message.id);
         const reply = turn ? messages.find(m => m.id === turn.result?.assistant_message_id) : messages[index + 1]?.role === 'assistant' ? messages[index + 1] : null;
@@ -580,7 +584,37 @@ export default function App() {
   const [cardId, setCardId] = useState(params.get('card'));
   const [reviewId, setReviewId] = useState(params.get('review'));
   const [navOpen, setNavOpen] = useState(false);
+  const menuDialog = useRef(null);
+  const menuButton = useRef(null);
+  const shell = useRef(null);
   const shelfVisited = useRef(false);
+  useEffect(() => {
+    if (!navOpen) return;
+    const dialog = menuDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    const mobile = window.matchMedia('(max-width: 700px)');
+    const resize = () => { if (!mobile.matches) setNavOpen(false); };
+    mobile.addEventListener('change', resize);
+    return () => {
+      mobile.removeEventListener('change', resize);
+      dialog.close();
+      menuButton.current?.focus();
+    };
+  }, [navOpen, user]);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const el = shell.current;
+    if (!viewport || !el) return;
+    function resize() {
+      if (viewport.scale === 1 && window.innerHeight - viewport.height > 100) {
+        el.style.setProperty('--keyboard-height', viewport.height + 'px');
+      } else el.style.removeProperty('--keyboard-height');
+    }
+    resize();
+    viewport.addEventListener('resize', resize);
+    return () => viewport.removeEventListener('resize', resize);
+  }, [user]);
   async function checkLogin() {
     setError('');
     try { setUser(await api('/auth/me')); }
@@ -650,7 +684,66 @@ export default function App() {
   if (user === undefined) return <main className="loading-screen"><div className="brand"><Mark/>talky.</div><p role="status">대화를 준비하고 있어요…</p><Notice>{error}</Notice>{error && <button className="primary" onClick={checkLogin}>다시 연결</button>}</main>;
   if (!user && view === 'exam') return <main className="guest-layout"><header className="guest-header"><a className="brand" href="/"><Mark/>talky.</a><button className="quiet" onClick={() => openView('chat')}>로그인으로 돌아가기</button></header><Exam/></main>;
   if (!user) return <Auth learningLogin={view === 'learning'} onGuest={() => openView('exam')} onLogin={value => { setUser(value); setList([]); }}/>;
-  return <div className="app-shell"><button className="mobile-nav-button quiet" onClick={() => setNavOpen(!navOpen)} aria-expanded={navOpen} aria-controls="sidebar">{navOpen ? '메뉴 닫기' : '메뉴 열기'}</button><aside id="sidebar" className={`sidebar ${navOpen ? 'open' : ''}`}><a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}><Mark/>talky<span className="brand-period">.</span></a><button className="primary new-conversation" onClick={() => choose(null)}><Icon name="plus" size={18}/>새 대화</button><nav aria-label="학습 메뉴"><button className={view === 'chat' ? 'selected' : ''} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => openView('chat')}><Icon name="chat"/>영어 회화</button><button className={view === 'exam' ? 'selected' : ''} aria-current={view === 'exam' ? 'page' : undefined} onClick={() => openView('exam')}><Icon name="book"/>스피킹 모의고사</button><button className={view === 'learning' ? 'selected' : ''} aria-current={view === 'learning' ? 'page' : undefined} onClick={() => openView('learning')}><Icon name="book"/>회화 학습</button></nav><section className="history"><h2>내 대화</h2><Notice>{error}</Notice>{!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}<div className="history-list">{list.map(item => <button key={item.id} className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}><Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>{item.ended_at && <span className="sr-only">종료됨</span>}</button>)}</div>{(page > 0 || list.length === 50) && <div className="history-pages"><button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span><button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button></div>}</section><footer className="sidebar-footer"><span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span><button className="icon-button" aria-label="로그아웃" onClick={async () => { try { await api('/auth/logout', { method: 'POST' }); setUser(null); setCid(null); setList([]); openView('chat'); } catch (err) { setError(err.message); } }}><Icon name="logout" size={18}/></button></footer></aside><main className="workspace">{view === 'learning' && paymentReturn && <TestPayment key={user.id} userId={user.id}/>}
+  const destinations = [
+    { id: 'chat', icon: 'chat', label: '영어 회화', mobile: '자유대화' },
+    { id: 'exam', icon: 'book', mobileIcon: 'exam', label: '스피킹 모의고사', mobile: '모의고사' },
+    { id: 'learning', icon: 'book', label: '회화 학습', mobile: '회화 학습' },
+  ];
+  function navigationButton(item, mobile = false) {
+    return <button key={item.id} className={view === item.id ? 'selected' : ''}
+      aria-current={view === item.id ? 'page' : undefined}
+      onClick={() => { if (!mobile || view !== item.id) openView(item.id); }}>
+      <Icon name={(mobile && item.mobileIcon) || item.icon}/>{mobile ? item.mobile : item.label}
+    </button>;
+  }
+  const sidebar = <>
+    <a className="brand" href="/" onClick={e => { e.preventDefault(); choose(null); }}>
+      <Mark/>talky<span className="brand-period">.</span>
+    </a>
+    <button className="primary new-conversation" onClick={() => choose(null)}>
+      <Icon name="plus" size={18}/>새 대화
+    </button>
+    {!navOpen && <nav aria-label="학습 메뉴">{destinations.map(item => navigationButton(item))}</nav>}
+    <section className="history">
+      <h2>내 대화</h2><Notice>{error}</Notice>
+      {!list.length && <p className="empty-history">새로운 이야기를 시작해 보세요.</p>}
+      <div className="history-list">{list.map(item => <button key={item.id}
+        className={cid === item.id && view === 'chat' ? 'active' : ''} onClick={() => choose(item.id)}>
+        <Icon name="chat" size={16}/><span>{!item.title || item.title === 'New Conversation' ? '새로운 대화' : item.title}</span>
+        {item.ended_at && <span className="sr-only">종료됨</span>}
+      </button>)}</div>
+      {(page > 0 || list.length === 50) && <div className="history-pages">
+        <button disabled={!page} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1}</span>
+        <button disabled={list.length < 50} onClick={() => setPage(page + 1)}>다음</button>
+      </div>}
+    </section>
+    <footer className="sidebar-footer">
+      <span className="user-avatar">{(user.name || '나')[0].toUpperCase()}</span><span>{user.name}</span>
+      <button className="icon-button" aria-label="로그아웃" onClick={async () => {
+        try {
+          await api('/auth/logout', { method: 'POST' });
+          setUser(null); setCid(null); setList([]); openView('chat');
+        } catch (err) { setError(err.message); }
+      }}><Icon name="logout" size={18}/></button>
+    </footer>
+  </>;
+  return <div className="app-shell" ref={shell}>
+    <nav className="mobile-navigation" aria-label="주요 메뉴">
+      {destinations.map(item => navigationButton(item, true))}
+      <button ref={menuButton} aria-haspopup="dialog" aria-expanded={navOpen} onClick={() => setNavOpen(true)}>
+        <Icon name="more"/>내 메뉴
+      </button>
+    </nav>
+    {navOpen ? <dialog className="mobile-drawer" aria-label="내 메뉴" ref={menuDialog}
+      onCancel={() => setNavOpen(false)} onClick={event => {
+        if (event.target === event.currentTarget) setNavOpen(false);
+      }}>
+      <div className="sidebar">
+        <button className="quiet drawer-close" onClick={() => setNavOpen(false)}>닫기</button>
+        {sidebar}
+      </div>
+    </dialog> : <aside id="sidebar" className="sidebar">{sidebar}</aside>}
+    <main className="workspace">{view === 'learning' && paymentReturn && <TestPayment key={user.id} userId={user.id}/>}
     {view === 'chat' ? <Conversation cid={cid} onCreated={choose} onRefresh={refresh} onTitleChange={updateListTitle} user={user}/> :
     view === 'learning' ? (learningCards ? (reviewId && cardId ?
       <Learning attemptId={reviewId} reviewCardId={cardId} onNavigate={() => cardRoute('review', null)}/> :

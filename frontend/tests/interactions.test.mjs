@@ -1429,3 +1429,18 @@ test('an existing test order can return from checkout without reopening ordering
     window.sessionStorage.removeItem('talky:test-checkout:u');
   }
 });
+
+test('reselecting the current mobile destination keeps the open lesson', async () => {
+  try {
+    await openCafe(url => { throw new Error('unexpected request ' + url); });
+    const nav = document.querySelector('.mobile-navigation');
+    const current = nav.querySelector('[aria-current="page"]');
+    assert.equal(current.textContent, '회화 학습');
+    await React.act(async () => current.click());
+    assert.equal(new URL(location.href).searchParams.get('lesson'), 'fixture');
+    assert.ok(document.querySelector('.learn-bubble'));
+    await React.act(async () => [...nav.querySelectorAll('button')].find(button => button.textContent === '자유대화').click());
+    assert.equal(nav.querySelector('[aria-current="page"]').textContent, '자유대화');
+    assert.equal(new URL(location.href).searchParams.has('lesson'), false);
+  } finally { history.replaceState({}, '', '/'); }
+});

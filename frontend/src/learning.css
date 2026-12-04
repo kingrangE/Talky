@@ -210,3 +210,20 @@
 .learning .learn-level-reports summary { cursor: pointer; padding: 10px 0; font-weight: 750; }
 .learning .learn-level-reports summary:focus-visible { outline: 3px solid #7d4bb1; }
 .learning .learn-final-medal { animation: none; }
+
+.mobile-report-link { display: none; }
+@media (max-width: 700px) {
+  .learning .mobile-report-link { display: inline-block; }
+  .learning .learn-card-list { list-style: none; padding: 0 14px; }
+  .learning .learn-card-list li + li { margin-top: 0; border-top: 1px solid var(--learn-line); }
+  .learning .learn-card-list button { padding: 14px 4px; border: 0; border-radius: 0; background: transparent; }
+  .learning { padding: 16px 14px max(28px, env(safe-area-inset-bottom)); gap: 20px; }
+  .learning > div, .learning .learn-route li > div { min-width: 0; }
+  .learning .learn-menu { gap: 6px; margin-bottom: 8px; }
+  .learning .learn-scene { width: 100%; min-height: 116px; aspect-ratio: 2.8; }
+  .learning .learn-scene-short { min-height: 86px; aspect-ratio: 3.5; }
+  .learning .learn-actions textarea { font-size: 1rem; }
+  .learning .learn-level-reports summary, .learning summary { min-height: 44px; padding-block: 10px; }
+  .learning .learn-level-reports li, .learning .learn-card-list li { overflow-wrap: anywhere; }
+  .learning .learn-actions button { white-space: normal; }
+}
